@@ -379,6 +379,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
   function buildFontRegistry(pages) {
     const keyToEntry = new Map();
+    const fallbackByChar = new Map();
     const entries = [];
 
     for (const page of pages) {
@@ -388,25 +389,176 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           for (const ce of run.chars || []) {
             const cp = ce.ch?.codePointAt(0);
             if (cp == null || cp < 0x20) continue;
-            const key = `${run.isMono ? 1 : 0}\0${ce.ch}`;
-            if (!keyToEntry.has(key) && entries.length < 65000) {
+            const unitWidth = Math.max(
+              0,
+              Math.min(2000, Math.round((Number(ce.width || 0) / fs) * 1000)),
+            );
+            // 同一文字でもフォント種別・実測幅ごとに CID を分け、TJ での過剰な水平補正による語分断を防ぐ
+            const key = `${unitWidth}\0${ce.ch}`;
+            if (!keyToEntry.has(key) && entries.length < 64999) {
               const cid = entries.length + 1;
-              const unitWidth = Math.max(
-                0,
-                Math.min(2000, Math.round((Number(ce.width || 0) / fs) * 1000)),
-              );
               const entry = { cid, ch: ce.ch, unitWidth };
               keyToEntry.set(key, entry);
+              if (!fallbackByChar.has(ce.ch)) fallbackByChar.set(ce.ch, entry);
               entries.push(entry);
             }
           }
         }
       }
     }
-    return { keyToEntry, entries };
+
+    // 行末で直後ボックスの文字列が URL 抽出に連結されるのを防ぐ幅 0 の空白区切り (U+0020)
+    let sepCid = 0;
+    if (entries.length > 0 && entries.length < 65000) {
+      sepCid = entries.length + 1;
+      entries.push({ cid: sepCid, ch: " ", unitWidth: 0 });
+    }
+    return { keyToEntry, fallbackByChar, entries, sepCid };
   }
 
-  function buildPageTextStream(page, wPt, hPt, keyToEntry) {
+  function escapePdfString(str) {
+    return String(str).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  }
+
+  function normalizeLinkUri(rawUrl) {
+    try {
+      return encodeURI(decodeURI(rawUrl));
+    } catch {
+      try {
+        return encodeURI(rawUrl);
+      } catch {
+        return rawUrl;
+      }
+    }
+  }
+
+  function extractPageLinkAnnotations(page, wPt, hPt) {
+    const textLines = page.textLines || [];
+    const boxLinks = page.boxLinks || [];
+    if (textLines.length === 0 && boxLinks.length === 0) return [];
+    const sceneW = page.sceneWidth || page.pixelWidth || wPt;
+    const sceneH = page.sceneHeight || page.pixelHeight || hPt;
+    const scaleX = wPt / sceneW;
+    const scaleY = hPt / sceneH;
+    const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
+    const urlRe = /https?:\/\/[^\s\u3000<>"'（）()「」【】『』［］\[\]{}、。，．]+/g;
+    const links = [];
+    const seen = new Set();
+    const pushLink = (rect, rawUrl) => {
+      const uri = normalizeLinkUri(rawUrl);
+      const formatted = rect.map((v) => fmt(v));
+      const key = `${uri}\0${formatted.join(",")}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      links.push({
+        rect: formatted,
+        uri: escapePdfString(uri),
+      });
+    };
+
+    for (const line of textLines) {
+      const runs = (line.runs || []).filter((r) => r.chars?.length > 0);
+      if (runs.length === 0) continue;
+
+      const charBoxes = [];
+      let lineText = "";
+      let cursorX = Number(line.x) || 0;
+      for (const run of runs) {
+        const fs = Math.max(1, Number(run.fontSize) || 20);
+        for (const ce of run.chars) {
+          const cw = Number(ce.width) || 0;
+          const ch = ce.ch || "";
+          const start = lineText.length;
+          lineText += ch;
+          charBoxes.push({ start, end: lineText.length, x0: cursorX, x1: cursorX + cw, fs });
+          cursorX += cw;
+        }
+      }
+      if (!lineText.includes("http://") && !lineText.includes("https://")) continue;
+
+      urlRe.lastIndex = 0;
+      let m;
+      while ((m = urlRe.exec(lineText)) !== null) {
+        const rawUrl = m[0].replace(/[.,;:!?]+$/, "");
+        if (!rawUrl || rawUrl === "http://" || rawUrl === "https://") continue;
+        const matchStart = m.index;
+        const matchEnd = matchStart + rawUrl.length;
+        const matchedChars = charBoxes.filter(
+          (cb) => cb.end > matchStart && cb.start < matchEnd,
+        );
+        if (matchedChars.length === 0) continue;
+
+        const baseOriginX = Number(line.x) || 0;
+        const dx0 = (matchedChars[0].x0 - baseOriginX) * scaleX;
+        const dx1 = (matchedChars[matchedChars.length - 1].x1 - baseOriginX) * scaleX;
+        const maxFsPt = Math.max(...matchedChars.map((cb) => cb.fs)) * scaleY;
+        const dyBottom = -maxFsPt * 0.2;
+        const dyTop = maxFsPt * 0.85;
+        const originX = baseOriginX * scaleX;
+        const originY = hPt - (Number(line.y) || 0) * scaleY;
+        const angleDeg = Number(line.angle) || 0;
+
+        let rect;
+        if (Math.abs(angleDeg) > 1e-9) {
+          const theta = (angleDeg * Math.PI) / 180;
+          const cos = Math.cos(theta);
+          const sin = Math.sin(theta);
+          const corners = [
+            [dx0, dyBottom],
+            [dx1, dyBottom],
+            [dx1, dyTop],
+            [dx0, dyTop],
+          ].map(([lx, ly]) => [originX + lx * cos - ly * sin, originY + lx * sin + ly * cos]);
+          const xs = corners.map((c) => c[0]);
+          const ys = corners.map((c) => c[1]);
+          rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        } else {
+          rect = [originX + dx0, originY + dyBottom, originX + dx1, originY + dyTop];
+        }
+
+        pushLink(rect, rawUrl);
+      }
+    }
+
+    for (const box of boxLinks) {
+      const rawUrl = typeof box?.url === "string" ? box.url.trim() : "";
+      if (!rawUrl || !/^[a-z][a-z0-9+.-]*:/i.test(rawUrl)) continue;
+      const bx = Number(box.x) || 0;
+      const by = Number(box.y) || 0;
+      const bw = Math.abs(Number(box.width) || 0);
+      const bh = Math.abs(Number(box.height) || 0);
+      if (bw <= 0 || bh <= 0) continue;
+      const angleDeg = Number(box.angle) || 0;
+      let rect;
+      if (Math.abs(angleDeg) > 1e-9) {
+        const rad = (-angleDeg * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const cx = bx + bw / 2;
+        const cy = by + bh / 2;
+        const corners = [
+          [bx, by],
+          [bx + bw, by],
+          [bx + bw, by + bh],
+          [bx, by + bh],
+        ].map(([vx, vy]) => {
+          const px = cx + (vx - cx) * cos - (vy - cy) * sin;
+          const py = cy + (vx - cx) * sin + (vy - cy) * cos;
+          return [px * scaleX, hPt - py * scaleY];
+        });
+        const xs = corners.map((c) => c[0]);
+        const ys = corners.map((c) => c[1]);
+        rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      } else {
+        rect = [bx * scaleX, hPt - (by + bh) * scaleY, (bx + bw) * scaleX, hPt - by * scaleY];
+      }
+      pushLink(rect, rawUrl);
+    }
+
+    return links;
+  }
+
+  function buildPageTextStream(page, wPt, hPt, keyToEntry, fallbackByChar, sepCid = 0) {
     const textLines = page.textLines || [];
     if (textLines.length === 0 || keyToEntry.size === 0) return "";
 
@@ -416,12 +568,15 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     const scaleY = hPt / sceneH;
     const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
 
-    const ops = ["BT", "3 Tr"];
-    let activeFs = -1;
+    const ops = [];
 
     for (const line of textLines) {
       const runs = (line.runs || []).filter((r) => r.chars?.length > 0);
       if (runs.length === 0) continue;
+
+      // 行ごとに独立した BT..ET ブロックとし、別テキストボックス同士の誤連結を防ぐ
+      ops.push("BT", "3 Tr");
+      let activeFs = -1;
 
       const lineX = (Number(line.x) || 0) * scaleX;
       const lineY = hPt - (Number(line.y) || 0) * scaleY;
@@ -441,6 +596,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
       let pdfCursorX = Number(line.x) || 0;
       let actualCursorX = pdfCursorX;
+      let lastChar = "";
 
       for (const run of runs) {
         const fs = Math.max(1, Number(run.fontSize) || 20);
@@ -460,8 +616,13 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         };
 
         for (const ce of run.chars) {
-          const entry = keyToEntry.get(`${run.isMono ? 1 : 0}\0${ce.ch}`);
+          const unitWidth = Math.max(
+            0,
+            Math.min(2000, Math.round((Number(ce.width || 0) / fs) * 1000)),
+          );
+          const entry = keyToEntry.get(`${unitWidth}\0${ce.ch}`) || fallbackByChar.get(ce.ch);
           if (!entry) continue;
+          lastChar = ce.ch;
           hexBuf += formatHex4(entry.cid);
 
           const advScene = (entry.unitWidth / 1000) * fs;
@@ -482,10 +643,14 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           ops.push(`[${tjParts.join("")}] TJ`);
         }
       }
+
+      if (sepCid > 0 && lastChar && !/\s/.test(lastChar)) {
+        ops.push(`[<${formatHex4(sepCid)}>] TJ`);
+      }
+      ops.push("ET");
     }
 
-    ops.push("ET");
-    return `${ops.join("\n")}\n`;
+    return ops.length > 0 ? `${ops.join("\n")}\n` : "";
   }
 
   /**
@@ -527,7 +692,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         pushAscii(`${objId} 0 obj\n`);
       };
 
-      const { keyToEntry, entries } = buildFontRegistry(pages);
+      const { keyToEntry, fallbackByChar, entries, sepCid } = buildFontRegistry(pages);
       const hasTextLayer = entries.length > 0;
 
       pushAscii("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -535,11 +700,20 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       // 1: Catalog, 2: Pages
       const objectsPerPage = 3; // Page + Content + Image
       const firstPageId = 3;
-      const fontBaseId = firstPageId + pages.length * objectsPerPage;
+      const annotBaseId = firstPageId + pages.length * objectsPerPage;
       const pageObjIds = [];
+      const pageAnnotations = [];
+      let totalAnnots = 0;
       for (let i = 0; i < pages.length; i++) {
         pageObjIds.push(firstPageId + i * objectsPerPage);
+        const page = pages[i];
+        const wPtNum = page.pageWidthPt || page.pixelWidth * 0.5;
+        const hPtNum = page.pageHeightPt || page.pixelHeight * 0.5;
+        const links = extractPageLinkAnnotations(page, wPtNum, hPtNum);
+        const annots = links.map((link) => ({ id: annotBaseId + totalAnnots++, ...link }));
+        pageAnnotations.push(annots);
       }
+      const fontBaseId = annotBaseId + totalAnnots;
 
       startObj(1);
       pushAscii("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
@@ -555,6 +729,10 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         const pageId = pageObjIds[i];
         const contentId = pageId + 1;
         const imageId = pageId + 2;
+        const annots = pageAnnotations[i];
+        const annotsEntry = annots.length > 0
+          ? ` /Annots [${annots.map((a) => `${a.id} 0 R`).join(" ")}]`
+          : "";
 
         const wPtNum = page.pageWidthPt || page.pixelWidth * 0.5;
         const hPtNum = page.pageHeightPt || page.pixelHeight * 0.5;
@@ -565,11 +743,11 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         pushAscii(
           `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] ` +
             `/Resources << /XObject << /Im0 ${imageId} 0 R >>${fontResource} >> ` +
-            `/Contents ${contentId} 0 R >>\nendobj\n`,
+            `/Contents ${contentId} 0 R${annotsEntry} >>\nendobj\n`,
         );
 
         const textStream = hasTextLayer
-          ? buildPageTextStream(page, wPtNum, hPtNum, keyToEntry)
+          ? buildPageTextStream(page, wPtNum, hPtNum, keyToEntry, fallbackByChar, sepCid)
           : "";
         const contentStream = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ\n${textStream}`;
         startObj(contentId);
@@ -585,6 +763,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         );
         pushBytes(page.jpegBytes);
         pushAscii("\nendstream\nendobj\n");
+      }
+
+      for (const annots of pageAnnotations) {
+        for (const a of annots) {
+          startObj(a.id);
+          pushAscii(
+            `<< /Type /Annot /Subtype /Link /Rect [${a.rect.join(" ")}] ` +
+              `/Border [0 0 0] /A << /S /URI /URI (${a.uri}) >> >>\nendobj\n`,
+          );
+        }
       }
 
       let nextObjId = fontBaseId;
@@ -1505,13 +1693,15 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
             }
             if (sp.reflection && typeof sp.reflection === "object") {
               const ro = sp.reflection;
-              const opacity = Number.isFinite(ro.opacity)
-                ? Math.min(1, Math.max(0, Number(ro.opacity)))
-                : 1;
-              resolved.reflection = {
-                opacity,
-                transparency: Number((1 - opacity).toFixed(3)),
-              };
+              if (Number.isFinite(ro.opacity) && Number(ro.opacity) > 0) {
+                const opacity = Math.min(1, Number(ro.opacity));
+                resolved.reflection = {
+                  opacity,
+                  transparency: Number((1 - opacity).toFixed(3)),
+                };
+              } else {
+                resolved.reflection = null;
+              }
             }
             if (sp.shadow && typeof sp.shadow === "object") {
               resolved.shadow = parseShadowArchive(sp.shadow);
@@ -2196,6 +2386,19 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         elements = normed.elements;
         natW = normed.natW;
         natH = normed.natH;
+      } else {
+        // 接続線でも要素座標が naturalSize 枠から平行移動して保存されている場合は原点へ戻す
+        const rawBbox = computePathBounds(elements, 1);
+        if (rawBbox) {
+          const shiftX = rawBbox.minX > 1e-4 && rawBbox.maxX > natW + 1e-4 ? rawBbox.minX : 0;
+          const shiftY = rawBbox.minY > 1e-4 && rawBbox.maxY > natH + 1e-4 ? rawBbox.minY : 0;
+          if (shiftX > 0 || shiftY > 0) {
+            elements = elements.map((el) => ({
+              ...el,
+              points: el.points.map((pt) => ({ x: pt.x - shiftX, y: pt.y - shiftY })),
+            }));
+          }
+        }
       }
       const out = {
         isConnection: Boolean(clps),
@@ -2700,11 +2903,29 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   }
 
   /**
+   * TSWP.NumberAttachmentArchive (type 2043) の numberFormat に応じて数値をフォーマットする
+   * @param {number} num
+   * @param {object | undefined} field
+   * @returns {string}
+   */
+  function formatNumberAttachment(num, field) {
+    const fmtName = String(field?.numberFormatName || "").toLowerCase();
+    const fmtCode = Number(field?.numberFormat || 0);
+    if (fmtName.includes("roman") || fmtCode === 1 || fmtCode === 2) {
+      return toRoman(num, fmtName.includes("upper") || fmtCode === 1);
+    }
+    if (fmtName.includes("alpha") || fmtCode === 3 || fmtCode === 4) {
+      return toAlpha(num, fmtName.includes("upper") || fmtCode === 3);
+    }
+    return String(num);
+  }
+
+  /**
    * アタッチメント / スマートフィールドオブジェクトから表示テキストを解決する
    * @param {Map<string, object>} un
    * @param {string | undefined} objId
    * @param {number | undefined} slideNumber
-   * @param {{ rawText?: string, index?: number }} [ctx]
+   * @param {{ rawText?: string, index?: number, isSlideNumberPlaceholder?: boolean }} [ctx]
    * @returns {string}
    */
   function resolveAttachmentOrFieldText(un, objId, slideNumber, ctx = {}) {
@@ -2715,7 +2936,14 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       const d = m?.data;
       if (!d) continue;
       if (t === 22) return slideNumber ? String(slideNumber) : "";
-      if (t === 2043) return String(d.stringValue || d.super?.stringEquivalent || "");
+      if (t === 2043) {
+        const explicit = d.stringValue || d.super?.stringEquivalent || "";
+        if (explicit) return String(explicit);
+        if (slideNumber && (ctx.isSlideNumberPlaceholder || Number(d.super?.kind || 0) === 0)) {
+          return formatNumberAttachment(slideNumber, d);
+        }
+        return "";
+      }
       if (t === 2008) return String(d.customMarkString || d.super?.stringEquivalent || "*");
       if (t === 14 || t === 2004 || t === 2007 || t === 2009) {
         return String(d.stringEquivalent || "");
@@ -2783,6 +3011,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       const resolved = resolveAttachmentOrFieldText(un, e.id, options.slideNumber, {
         rawText,
         index: e.index,
+        isSlideNumberPlaceholder: Boolean(options.isSlideNumberPlaceholder),
       });
       if (resolved) inlineMap.set(e.index, resolved);
     }
@@ -3175,8 +3404,46 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     return null;
   }
 
+  function decodeAstMergeRanges(modelData, rowCount, colCount) {
+    const formulas = modelData?.mergeOwner?.formulaStore?.formulas;
+    if (!Array.isArray(formulas) || formulas.length === 0) return [];
+    const merges = [];
+    for (const f of formulas) {
+      const nodes = f?.formula?.aSTNodeArray?.aSTNode || [];
+      for (const node of nodes) {
+        const tract = node?.aSTColonTract;
+        if (!tract) continue;
+        const absRows = Array.isArray(tract.absoluteRow) ? tract.absoluteRow : [];
+        const absCols = Array.isArray(tract.absoluteColumn) ? tract.absoluteColumn : [];
+        if (absRows.length === 0 || absCols.length === 0) continue;
+        const rRange = absRows[0];
+        const cRange = absCols[0];
+        const r0 = Number(rRange?.rangeBegin);
+        const r1 = Number.isFinite(rRange?.rangeEnd) ? Number(rRange.rangeEnd) : r0;
+        const c0 = Number(cRange?.rangeBegin);
+        const c1 = Number.isFinite(cRange?.rangeEnd) ? Number(cRange.rangeEnd) : c0;
+        const rowSpan = r1 - r0 + 1;
+        const colSpan = c1 - c0 + 1;
+        if (
+          Number.isInteger(r0) &&
+          Number.isInteger(c0) &&
+          r0 >= 0 &&
+          c0 >= 0 &&
+          r0 < rowCount &&
+          c0 < colCount &&
+          rowSpan >= 1 &&
+          colSpan >= 1 &&
+          (rowSpan > 1 || colSpan > 1)
+        ) {
+          merges.push({ row: r0, col: c0, rowSpan, colSpan });
+        }
+      }
+    }
+    return merges;
+  }
+
   /**
-   * TST.MergeRegionMapArchive (type 6144) から結合セル範囲一覧を抽出する
+   * TST.MergeRegionMapArchive (type 6144) および mergeOwner.formulaStore から結合セル範囲一覧を抽出する
    * @param {Map<string, object>} un
    * @param {object} modelData
    * @param {number} rowCount
@@ -3184,33 +3451,44 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
    * @returns {Array<{ row: number, col: number, rowSpan: number, colSpan: number }>}
    */
   function extractTableMerges(un, modelData, rowCount, colCount) {
-    const mergeId = refId(modelData?.baseDataStore?.mergeRegionMap) || refId(modelData?.mergeOwner);
-    if (!mergeId) return [];
-    const mergeData = (un.get(mergeId)?.messages || []).find((m) => m?.info?.type === 6144)?.data;
-    if (!mergeData?.cellRange?.length) return [];
-
     const merges = [];
-    for (const cr of mergeData.cellRange) {
-      const origin = decodeCellId(cr?.origin);
-      const sz = cr?.size;
-      if (!origin || !sz) continue;
-      const colSpan = Number.isFinite(sz.numColumns)
-        ? Number(sz.numColumns)
-        : (Number(sz.packedData || 0) >>> 0) & 0xffff;
-      const rowSpan = Number.isFinite(sz.numRows)
-        ? Number(sz.numRows)
-        : (Number(sz.packedData || 0) >>> 16) & 0xffff;
-      if (
-        origin.row >= 0 &&
-        origin.col >= 0 &&
-        origin.row < rowCount &&
-        origin.col < colCount &&
-        rowSpan >= 1 &&
-        colSpan >= 1 &&
-        (rowSpan > 1 || colSpan > 1)
-      ) {
-        merges.push({ row: origin.row, col: origin.col, rowSpan, colSpan });
+    const seen = new Set();
+    const pushMerge = (m) => {
+      const key = `${m.row},${m.col}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      merges.push(m);
+    };
+
+    const mergeId = refId(modelData?.baseDataStore?.mergeRegionMap) || refId(modelData?.mergeOwner);
+    if (mergeId) {
+      const mergeData = (un.get(mergeId)?.messages || []).find((m) => m?.info?.type === 6144)?.data;
+      for (const cr of mergeData?.cellRange || []) {
+        const origin = decodeCellId(cr?.origin);
+        const sz = cr?.size;
+        if (!origin || !sz) continue;
+        const colSpan = Number.isFinite(sz.numColumns)
+          ? Number(sz.numColumns)
+          : (Number(sz.packedData || 0) >>> 0) & 0xffff;
+        const rowSpan = Number.isFinite(sz.numRows)
+          ? Number(sz.numRows)
+          : (Number(sz.packedData || 0) >>> 16) & 0xffff;
+        if (
+          origin.row >= 0 &&
+          origin.col >= 0 &&
+          origin.row < rowCount &&
+          origin.col < colCount &&
+          rowSpan >= 1 &&
+          colSpan >= 1 &&
+          (rowSpan > 1 || colSpan > 1)
+        ) {
+          pushMerge({ row: origin.row, col: origin.col, rowSpan, colSpan });
+        }
       }
+    }
+
+    for (const m of decodeAstMergeRanges(modelData, rowCount, colCount)) {
+      pushMerge(m);
     }
     return merges;
   }
@@ -3472,17 +3750,69 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     return hasExplicitBorders ? { borders, hasExplicitBorders } : null;
   }
 
+  function formatTableNumberCell(rawStr, fmt) {
+    if (!fmt || Number(fmt.formatType) !== 256) return rawStr;
+    const str = String(rawStr ?? "").trim();
+    if (!/^-?\d+(?:\.\d+)?$/.test(str)) return rawStr;
+    let formatted = str;
+    const dec = Number(fmt.decimalPlaces);
+    if (Number.isInteger(dec) && dec >= 0 && dec <= 20) {
+      const num = Number(str);
+      if (Number.isFinite(num) && Math.abs(num) < 1e15) {
+        formatted = num.toFixed(dec);
+      }
+    }
+    if (fmt.showThousandsSeparator === true) {
+      const [intPart, fracPart] = formatted.split(".");
+      const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      formatted = fracPart !== undefined ? `${withCommas}.${fracPart}` : withCommas;
+    }
+    return formatted;
+  }
+
   /**
-   * TST.RichTextPayloadArchive (6218) および日付セル (l === 5) を補完する
+   * TST.RichTextPayloadArchive (6218)・styleTable・formatTable・日付セル (l === 5) を補完する
    * @param {Map<string, object>} un
    * @param {object} modelData
    * @param {Array<Array<string>>} rows
-   * @returns {Map<string, object>}
+   * @param {Record<string, string | undefined>} [zoneTextStyleIds]
+   * @returns {{ richCells: Map<string, object>, cellStyleRefIds: Map<string, string>, textStyleRefIds: Map<string, string> }}
    */
-  function applyDateAndRichTextTableCells(un, modelData, rows) {
+  function extractTableCellsMeta(un, modelData, rows, zoneTextStyleIds = {}) {
     const richCells = new Map();
+    const cellStyleRefIds = new Map();
+    const textStyleRefIds = new Map();
+
+    const styleTableId = refId(modelData?.baseDataStore?.styleTable);
+    const styleRefByKey = new Map();
+    if (styleTableId) {
+      const styleList = (un.get(styleTableId)?.messages || []).find((m) =>
+        m?.info?.type === 6005 || m?.info?.type === 6201
+      )?.data;
+      for (const entry of styleList?.entries || []) {
+        const sRef = refId(entry?.reference);
+        if (Number.isFinite(entry?.key) && sRef) {
+          styleRefByKey.set(Number(entry.key), sRef);
+        }
+      }
+    }
+
+    const fmtTableId = refId(modelData?.baseDataStore?.formatTable);
+    const formatByKey = new Map();
+    if (fmtTableId) {
+      const fmtList = (un.get(fmtTableId)?.messages || []).find((m) =>
+        m?.info?.type === 6005 || m?.info?.type === 6201
+      )?.data;
+      for (const entry of fmtList?.entries || []) {
+        if (Number.isFinite(entry?.key) && entry?.format) {
+          formatByKey.set(Number(entry.key), entry.format);
+        }
+      }
+    }
+
     const rtTableId = refId(modelData?.baseDataStore?.richTextTable);
-    const payloadByKey = new Map();
+    const payloadStorageByKey = new Map();
+    const directPayloads = [];
     if (rtTableId) {
       const rtList = (un.get(rtTableId)?.messages || []).find((m) =>
         m?.info?.type === 6005 || m?.info?.type === 6201
@@ -3492,21 +3822,30 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         const payload = payloadId
           ? (un.get(payloadId)?.messages || []).find((m) => m?.info?.type === 6218)?.data
           : null;
-        if (!payload) continue;
-        const rich = extractRichText(un, refId(payload.storage), {});
-        if (!rich?.plainText) continue;
+        const storageId = refId(payload?.storage);
+        if (!payload || !storageId) continue;
         if (payload.cellid) {
           const coord = decodeCellId(payload.cellid);
-          if (coord && rows[coord.row]?.[coord.col] !== undefined && !rows[coord.row][coord.col]) {
-            rows[coord.row][coord.col] = rich.plainText;
-            richCells.set(`${coord.row},${coord.col}`, rich);
+          if (coord && rows[coord.row]?.[coord.col] !== undefined) {
+            directPayloads.push({ row: coord.row, col: coord.col, storageId });
           }
         }
         if (Number.isFinite(entry?.key)) {
-          payloadByKey.set(Number(entry.key), rich);
+          payloadStorageByKey.set(Number(entry.key), storageId);
         }
       }
     }
+
+    const rowCount = Number(modelData?.numberOfRows || rows.length);
+    const hdrRows = Number(modelData?.numberOfHeaderRows || 0);
+    const hdrCols = Number(modelData?.numberOfHeaderColumns || 0);
+    const footerRows = Number(modelData?.numberOfFooterRows || 0);
+    const defaultTsForCell = (r, c) => {
+      if (footerRows > 0 && r >= rowCount - footerRows) return zoneTextStyleIds.footer;
+      if (r < hdrRows) return zoneTextStyleIds.headerRow;
+      if (c < hdrCols) return zoneTextStyleIds.headerCol;
+      return zoneTextStyleIds.body;
+    };
 
     const tileSize = Math.max(1, Number(modelData?.baseDataStore?.tiles?.tileSize || 256));
     for (const tileRef of modelData?.baseDataStore?.tiles?.tiles || []) {
@@ -3520,40 +3859,119 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         const buf = rInfo?.cellStorageBuffer;
         const offs = rInfo?.cellOffsets;
         if (!rows[r] || !buf?.length || !offs?.length) continue;
+        const wide = Boolean(rInfo?.hasWideOffsets);
+        const stride = wide ? 4 : 2;
+        const sentinel = wide ? 0xffffffff : 0xffff;
         const dv = new DataView(offs.buffer, offs.byteOffset, offs.byteLength);
         const present = [];
-        for (let c = 0; c < Math.min(rows[r].length, Math.floor(offs.length / 2)); c++) {
-          const off = dv.getUint16(c * 2, true);
-          if (off < 0xffff) present.push({ col: c, off });
+        for (let c = 0; c < Math.min(rows[r].length, Math.floor(offs.length / stride)); c++) {
+          const off = wide ? dv.getUint32(c * 4, true) : dv.getUint16(c * 2, true);
+          if (off < sentinel) present.push({ col: c, off });
         }
         for (let i = 0; i < present.length; i++) {
           const cur = present[i];
           const end = i + 1 < present.length ? present[i + 1].off : buf.length;
-          if (cur.off + 16 > end || buf[cur.off] !== 5) continue;
+          const cellLen = end - cur.off;
+          if (cellLen < 12 || buf[cur.off] !== 5) continue;
           const cellType = buf[cur.off + 1];
-          if (cellType !== 5 && cellType !== 9) continue;
-          const cDv = new DataView(buf.buffer, buf.byteOffset + cur.off, end - cur.off);
+          const cDv = new DataView(buf.buffer, buf.byteOffset + cur.off, cellLen);
           const flags = cDv.getUint32(8, true);
           let pos = 12;
           if (flags & 1) pos += 16;
-          if (cellType === 5 && (flags & 2) && pos + 8 <= end - cur.off) {
-            const formatted = formatAppleSecondsDate(cDv.getFloat64(pos, true));
-            if (formatted && !rows[r][cur.col]) rows[r][cur.col] = formatted;
-            continue;
+          if (flags & 2) {
+            if (cellType === 5 && pos + 8 <= cellLen) {
+              const formatted = formatAppleSecondsDate(cDv.getFloat64(pos, true));
+              if (formatted && !rows[r][cur.col]) rows[r][cur.col] = formatted;
+            }
+            pos += 8;
           }
-          if (flags & 2) pos += 8;
           if (flags & 4) pos += 8;
-          if (cellType === 9 && (flags & 8) && pos + 4 <= end - cur.off) {
-            const rich = payloadByKey.get(cDv.getUint32(pos, true));
-            if (rich) {
-              rows[r][cur.col] = rich.plainText;
-              richCells.set(`${r},${cur.col}`, rich);
+          let stringOrLegacyRtId = null;
+          if (flags & 8) {
+            if (pos + 4 <= cellLen) stringOrLegacyRtId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          let richTextId = null;
+          if (flags & 16) {
+            if (pos + 4 <= cellLen) richTextId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          if (flags & 32) {
+            if (pos + 4 <= cellLen) {
+              const csId = styleRefByKey.get(cDv.getUint32(pos, true));
+              if (csId) cellStyleRefIds.set(`${r},${cur.col}`, csId);
+            }
+            pos += 4;
+          }
+          let cellTsId;
+          if (flags & 64) {
+            if (pos + 4 <= cellLen) {
+              cellTsId = styleRefByKey.get(cDv.getUint32(pos, true));
+              if (cellTsId) textStyleRefIds.set(`${r},${cur.col}`, cellTsId);
+            }
+            pos += 4;
+          }
+          for (const skipBit of [128, 256, 512, 1024, 2048]) {
+            if (flags & skipBit) pos += 4;
+          }
+          let baseFmtId = null;
+          if (flags & 4096) {
+            if (pos + 4 <= cellLen) baseFmtId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          let numberFmtId = null;
+          if (flags & 8192) {
+            if (pos + 4 <= cellLen) numberFmtId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          if ((cellType === 2 || cellType === 10) && rows[r][cur.col]) {
+            const numFmt = numberFmtId !== null ? formatByKey.get(numberFmtId) : null;
+            const baseFmt = baseFmtId !== null ? formatByKey.get(baseFmtId) : null;
+            const fmt = (numFmt && Number(numFmt.formatType) === 256) ? numFmt : baseFmt;
+            if (fmt) rows[r][cur.col] = formatTableNumberCell(rows[r][cur.col], fmt);
+          }
+
+          if (cellType === 9) {
+            const rtKey = richTextId ?? stringOrLegacyRtId;
+            const storageId = rtKey !== null ? payloadStorageByKey.get(rtKey) : undefined;
+            if (storageId) {
+              const rich = extractRichText(un, storageId, {
+                defaultParaStyleId: cellTsId || defaultTsForCell(r, cur.col),
+              });
+              if (rich?.plainText) {
+                rows[r][cur.col] = rich.plainText;
+                richCells.set(`${r},${cur.col}`, rich);
+              }
             }
           }
         }
       }
     }
-    return richCells;
+
+    for (const dp of directPayloads) {
+      const cellKey = `${dp.row},${dp.col}`;
+      if (richCells.has(cellKey)) continue;
+      const rich = extractRichText(un, dp.storageId, {
+        defaultParaStyleId: textStyleRefIds.get(cellKey) || defaultTsForCell(dp.row, dp.col),
+      });
+      if (rich?.plainText && !rows[dp.row][dp.col]) {
+        rows[dp.row][dp.col] = rich.plainText;
+        richCells.set(cellKey, rich);
+      }
+    }
+
+    return { richCells, cellStyleRefIds, textStyleRefIds };
+  }
+
+  /**
+   * 旧互換エクスポート用ラッパ
+   * @param {Map<string, object>} un
+   * @param {object} modelData
+   * @param {Array<Array<string>>} rows
+   * @returns {Map<string, object>}
+   */
+  function applyDateAndRichTextTableCells(un, modelData, rows) {
+    return extractTableCellsMeta(un, modelData, rows).richCells;
   }
 
   /**
@@ -3580,7 +3998,13 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     const geomW = Number(geom.size?.width || 0);
     const geomH = Number(geom.size?.height || 0);
     const rawRows = helpers.parseTableRows(un, modelData);
-    const rawRichCells = applyDateAndRichTextTableCells(un, modelData, rawRows);
+    const cellsMeta = extractTableCellsMeta(un, modelData, rawRows, {
+      body: refId(modelData.bodyTextStyle),
+      headerRow: refId(modelData.headerRowTextStyle),
+      headerCol: refId(modelData.headerColumnTextStyle),
+      footer: refId(modelData.footerRowTextStyle),
+    });
+    const rawRichCells = cellsMeta.richCells;
     const banding = extractTableBanding(un, modelData);
     const sidecarBorders = extractStrokeSidecar(un, modelData);
 
@@ -3671,9 +4095,20 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         const baseTs = isFooter ? ftrRowTs : isHdrRow ? hdrRowTs : isHdrCol ? hdrColTs : bodyTs;
         const rowCs = resolveCellStyle(un, rowMeta.cellStyleIds[r]);
         const colCs = resolveCellStyle(un, colMeta.cellStyleIds[c]);
+        const cellCs = resolveCellStyle(un, cellsMeta.cellStyleRefIds.get(`${r},${c}`));
         const rowTs = resolveCharParaStyle(un, rowMeta.textStyleIds[r]);
         const colTs = resolveCharParaStyle(un, colMeta.textStyleIds[c]);
-        const merged = mergeTriStateObject(baseTs, rowTs, colTs, baseCs, rowCs, colCs);
+        const cellTs = resolveCharParaStyle(un, cellsMeta.textStyleRefIds.get(`${r},${c}`));
+        const merged = mergeTriStateObject(
+          baseTs,
+          rowTs,
+          colTs,
+          cellTs,
+          baseCs,
+          rowCs,
+          colCs,
+          cellCs,
+        );
 
         const mergeHead = mergeSpanByHead.get(`${vr},${vc}`);
         const vrBottom = mergeHead
@@ -3710,10 +4145,10 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           }
           : null;
 
-        // 4辺別罫線は辺単位で3値継承する (tableStyleGrid → baseCs → rowCs → colCs → strokeSidecar)
+        // 4辺別罫線は辺単位で3値継承する (tableStyleGrid → baseCs → rowCs → colCs → cellCs → strokeSidecar)
         const mergedBorders = {};
         let hasExplicitBorders = false;
-        for (const src of [gridEdge, baseCs, rowCs, colCs, sidecarSrc]) {
+        for (const src of [gridEdge, baseCs, rowCs, colCs, cellCs, sidecarSrc]) {
           if (src?.hasExplicitBorders) hasExplicitBorders = true;
           if (src?.borders && typeof src.borders === "object") {
             for (const side of ["top", "right", "bottom", "left"]) {
@@ -3727,12 +4162,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         if (Object.keys(merged).length === 0 && !hasExplicitBorders) return null;
 
         hasAnyCustomStyle = true;
+        const hasFillValue = Boolean(merged.fillColor || merged.fillGradient);
+        const explicitCellTransparent = Boolean(
+          !hasFillValue &&
+            (cellCs?.hasExplicitFill || rowCs?.hasExplicitFill || colCs?.hasExplicitFill),
+        );
         return {
           fillColor: merged.fillColor || null,
           fillGradient: merged.fillGradient || null,
-          transparentFill: Boolean(
-            merged.hasExplicitFill && !merged.fillColor && !merged.fillGradient,
-          ),
+          transparentFill: Boolean(merged.hasExplicitFill && !hasFillValue),
+          cellTransparentFill: explicitCellTransparent,
           borderColor: merged.borderColor || null,
           borders,
           color: merged.color || merged.tsdFillColor || null,
@@ -3744,6 +4183,11 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           verticalAlign: merged.verticalAlign || null,
           padding: merged.padding || null,
           textWrap: typeof merged.textWrap === "boolean" ? merged.textWrap : undefined,
+          tabs: Array.isArray(merged.tabs) ? merged.tabs : null,
+          defaultTabStops: Number.isFinite(merged.defaultTabStops)
+            ? Number(merged.defaultTabStops)
+            : 0,
+          decimalTab: typeof merged.decimalTab === "string" ? merged.decimalTab : null,
         };
       })
     );
@@ -4353,6 +4797,18 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     }
   }
 
+  function extractDrawableHyperlink(data) {
+    let cur = data;
+    for (let depth = 0; depth < 6 && cur && typeof cur === "object"; depth++) {
+      if (typeof cur.hyperlinkUrl === "string") {
+        const trimmed = cur.hyperlinkUrl.trim();
+        if (trimmed) return trimmed;
+      }
+      cur = cur.super;
+    }
+    return null;
+  }
+
   function buildMediaStyle(shapeStyle) {
     const hasMediaDecoration = shapeStyle.strokeWidth > 0 ||
       Boolean(shapeStyle.shadow) ||
@@ -4463,15 +4919,23 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         const itemBoundsById = new Map();
         const zState = { value: 0 };
 
+        const masterNumPhId = refId(masterData?.slideNumberPlaceholder);
         const masterPlaceholderIds = new Set(
           [
             refId(masterData?.titlePlaceholder),
             refId(masterData?.bodyPlaceholder),
             refId(masterData?.objectPlaceholder),
-            refId(masterData?.slideNumberPlaceholder),
+            masterNumPhId,
           ].filter(Boolean),
         );
         const slideNumPhId = refId(slideData.slideNumberPlaceholder);
+        const masterNumPhEntry = masterNumPhId ? un.get(masterNumPhId) : null;
+        const masterNumPhData = masterNumPhEntry
+          ? ((masterNumPhEntry.messages || []).find((m) =>
+            m?.info?.type === 7 || m?.info?.type === 12
+          )?.data || null)
+          : null;
+        const walkedDrawableIds = new Set();
 
         const isPlaceholderHidden = (drawableId, type, data) => {
           if (type !== 7 && type !== 12) return false;
@@ -4489,6 +4953,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
         const walkDrawable = async (drawableId, parentTransform) => {
           if (!drawableId) return;
+          walkedDrawableIds.add(drawableId);
           const objEntry = un.get(drawableId);
           const primary = (objEntry?.messages || []).find((m) =>
             KNOWN_DRAWABLE_TYPES.has(m?.info?.type)
@@ -4499,19 +4964,34 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           const data = primary.data || {};
           if (isPlaceholderHidden(drawableId, type, data)) return;
 
-          const geom = getGeometry(data);
+          const isSlideNumPh = (type === 7 || type === 12) &&
+            (Number(data?.kind || 0) === 1 ||
+              Boolean(slideNumPhId && drawableId === slideNumPhId) ||
+              Boolean(masterNumPhId && drawableId === masterNumPhId));
+          const geom = getGeometry(data) ||
+            (isSlideNumPh && masterNumPhData ? getGeometry(masterNumPhData) : undefined);
           const rawX = Number(geom?.position?.x || 0);
           const rawY = Number(geom?.position?.y || 0);
           const rawAngle = Number(geom?.angle || 0);
           const geomW = Number(geom?.size?.width || 0);
           const geomH = Number(geom?.size?.height || 0);
-          const pathsource = getPathSource(data);
-          const natSize = pickNaturalSize(pathsource, type, data);
+          const pathsource = getPathSource(data) ||
+            (isSlideNumPh && masterNumPhData ? getPathSource(masterNumPhData) : undefined);
+          const natSize = pickNaturalSize(pathsource, type, data) ||
+            (isSlideNumPh && masterNumPhData
+              ? pickNaturalSize(pathsource, type, masterNumPhData)
+              : undefined);
           const natW = Number(natSize?.width || 0);
           const natH = Number(natSize?.height || 0);
 
           const isTextBox = Boolean(data.isTextBox) || type === 7 || type === 12;
-          const shapeStyle = resolveShapeStyle(un, getObjectStyleId(objEntry, data));
+          const hyperlinkUrl = extractDrawableHyperlink(data) || parentTransform?.hyperlinkUrl ||
+            null;
+          const styleObjId = getObjectStyleId(objEntry, data) ||
+            (isSlideNumPh && masterNumPhEntry
+              ? getObjectStyleId(masterNumPhEntry, masterNumPhData)
+              : undefined);
+          const shapeStyle = resolveShapeStyle(un, styleObjId);
           applyDirectLineEndOverrides(shapeStyle, data);
           if (Number.isFinite(data?.strokePatternOffsetDistance)) {
             shapeStyle.dashOffset = Number(data.strokePatternOffsetDistance);
@@ -4559,6 +5039,20 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
           // 3008: TSD.GroupArchive (グループを再帰展開し不透明度・座標・回転角を伝播)
           if (type === 3008) {
+            const hasGroupLinkBox = Boolean(hyperlinkUrl) && geomW > 1e-4 && geomH > 1e-4;
+            if (hasGroupLinkBox) {
+              items.push({
+                id: `link-${drawableId}`,
+                kind: "link",
+                zIndex: zState.value++,
+                x: pos.x,
+                y: pos.y,
+                width: resolvedW,
+                height: resolvedH,
+                angle: pos.angleDeg,
+                hyperlinkUrl,
+              });
+            }
             const nextTransform = {
               offsetX: pos.x,
               offsetY: pos.y,
@@ -4566,6 +5060,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               height: geomH,
               angleDeg: pos.angleDeg,
               opacity: inheritedOpacity * ownOpacity,
+              hyperlinkUrl: hasGroupLinkBox ? null : hyperlinkUrl,
             };
             for (const childRef of data.children || []) {
               await walkDrawable(refId(childRef), nextTransform);
@@ -4669,6 +5164,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               thumbnailMimeType,
               fallbackBytes: thumbnailBytes,
               fallbackMimeType: thumbnailMimeType,
+              hyperlinkUrl,
             });
             return;
           }
@@ -4700,6 +5196,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                 angle: pos.angleDeg,
                 inheritedOpacity,
                 chart: { ...baseChart, ...chartExtra },
+                hyperlinkUrl,
               });
             }
             return;
@@ -4718,6 +5215,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               zState.value,
             );
             if (tableItem) {
+              if (hyperlinkUrl) tableItem.hyperlinkUrl = hyperlinkUrl;
               zState.value++;
               items.push(tableItem);
             }
@@ -4742,18 +5240,21 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                 pathInfo,
                 shapeStyle,
                 inheritedOpacity,
+                hyperlinkUrl,
               });
             }
             return;
           }
 
           // 2011 / 3004 / 7 / 12: Shape / TextBox / Placeholder
-          const storageId = getStorageId(data);
+          const storageId = getStorageId(data) ||
+            (isSlideNumPh && masterNumPhData ? getStorageId(masterNumPhData) : undefined);
           const defaultParaStyleId = shapeStyle?.paragraphStyle || undefined;
 
           const richText = extractRichText(un, storageId, {
             slideNumber: slideIdx + 1,
             isPlaceholder: type === 7 || type === 12,
+            isSlideNumberPlaceholder: isSlideNumPh,
             defaultFontSize: data.kind === 2 ? 48 : data.kind === 3 ? 28 : 24,
             defaultBold: data.kind === 2,
             defaultParaStyleId,
@@ -4799,7 +5300,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
             (geomW <= 1e-4 || geomH <= 1e-4) &&
             !hasExplicitZeroLine;
 
-          if (hasVisibleShape && !isAutoSizedShapeText) {
+          const emittedShape = hasVisibleShape && !isAutoSizedShapeText;
+          if (emittedShape) {
             items.push({
               id: drawableId,
               kind: "shape",
@@ -4813,6 +5315,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               pathInfo,
               isLine: hasExplicitZeroLine,
               inheritedOpacity,
+              hyperlinkUrl,
             });
           }
 
@@ -4848,21 +5351,47 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               boxShapeStyle: isAutoSizedShapeText && hasVisibleShape ? shapeStyle : null,
               shapeFillColor: shapeStyle.fillColor || null,
               shapeFillGradient: shapeStyle.fillGradient || null,
+              hyperlinkUrl: emittedShape ? null : hyperlinkUrl,
               ...richTextFields,
+            });
+          } else if (!emittedShape && hyperlinkUrl && resolvedW > 0 && resolvedH > 0) {
+            items.push({
+              id: `link-${drawableId}`,
+              kind: "link",
+              zIndex: zState.value++,
+              x: resolvedX,
+              y: resolvedY,
+              width: resolvedW,
+              height: resolvedH,
+              angle: pos.angleDeg,
+              hyperlinkUrl,
             });
           }
         };
 
         const rootTransform = { offsetX: 0, offsetY: 0, angleDeg: 0, opacity: 1 };
+        const masterDrawableSet = new Set();
         if (masterData) {
           for (const dRef of masterData.drawablesZOrder || masterData.ownedDrawables || []) {
             const dId = refId(dRef);
-            if (!dId || masterPlaceholderIds.has(dId)) continue;
+            if (!dId) continue;
+            masterDrawableSet.add(dId);
+            if (masterPlaceholderIds.has(dId)) continue;
             await walkDrawable(dId, rootTransform);
           }
         }
         for (const dRef of slideData.drawablesZOrder || slideData.ownedDrawables || []) {
           await walkDrawable(refId(dRef), rootTransform);
+        }
+        if (slideNumPhId && !walkedDrawableIds.has(slideNumPhId)) {
+          await walkDrawable(slideNumPhId, rootTransform);
+        } else if (
+          !slideNumPhId &&
+          masterNumPhId &&
+          !walkedDrawableIds.has(masterNumPhId) &&
+          (nodeData?.isSlideNumberVisible === true || masterDrawableSet.has(masterNumPhId))
+        ) {
+          await walkDrawable(masterNumPhId, rootTransform);
         }
 
         // 接続線へ接続先ボックスの座標を紐づける
@@ -5123,6 +5652,168 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   }
 
   /**
+   * 明示的な dashPattern による上書きが無い有効な smartStroke か判定する
+   * @param {object} style
+   * @returns {boolean}
+   */
+  function hasActiveSmartStroke(style) {
+    const name = style?.smartStroke?.strokeName;
+    if (typeof name !== "string" || !name) return false;
+    if (Array.isArray(style?.dashPattern) && style.dashPattern.some((n) => Number(n) > 0)) {
+      return false;
+    }
+    return true;
+  }
+
+  function hashSmartStrokeSeed(strokeName, randomSeed) {
+    let hash = 2166136261 >>> 0;
+    for (let i = 0; i < strokeName.length; i++) {
+      hash ^= strokeName.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    const seedVal = Number.isFinite(Number(randomSeed))
+      ? Math.abs(Math.round(Number(randomSeed)))
+      : 0;
+    return (hash ^ Math.imul(seedVal + 1, 2654435761)) >>> 0;
+  }
+
+  function createSmartStrokeRng(seed) {
+    let state = (seed >>> 0) || 1;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function resolveSmartStrokeProfile(strokeName) {
+    const name = String(strokeName || "").toLowerCase();
+    if (/chalk|pastel|crayon/.test(name)) {
+      return { passes: 3, jitterRatio: 0.28, gapProb: 0.14, grainDensity: 0.75, passAlpha: 0.44 };
+    }
+    if (/charcoal|pencil|graphite/.test(name)) {
+      return { passes: 3, jitterRatio: 0.2, gapProb: 0.08, grainDensity: 0.48, passAlpha: 0.52 };
+    }
+    return { passes: 2, jitterRatio: 0.14, gapProb: 0.04, grainDensity: 0.25, passAlpha: 0.58 };
+  }
+
+  function subdivideSmartPolyline(pts, step, maxPoints = 400) {
+    if (!Array.isArray(pts) || pts.length < 2) return [];
+    let totalLen = 0;
+    for (let i = 1; i < pts.length; i++) {
+      totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    }
+    if (totalLen <= 1e-6) return [];
+    const effStep = Math.max(step, totalLen / maxPoints);
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+      if (segLen <= 1e-6) continue;
+      const count = Math.max(1, Math.ceil(segLen / effStep));
+      for (let k = 1; k <= count; k++) {
+        const t = k / count;
+        out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * smartStroke 向けのプロシージャルブラシ質感（ジッター多重芯線 + 粒状かすれ）を描画する
+   * @param {object} ctx
+   * @param {Array<Array<{ x: number, y: number }>>} polylines
+   * @param {object} style
+   * @param {string} [overrideColor]
+   */
+  function drawSmartStrokeBrush(ctx, polylines, style, overrideColor) {
+    if (!hasActiveSmartStroke(style) || !Array.isArray(polylines) || polylines.length === 0) {
+      return;
+    }
+    const w = Math.max(1, Number(style.strokeWidth) || 1);
+    const color = overrideColor || style.strokeColor || "#000000";
+    const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
+    const rng = createSmartStrokeRng(
+      hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed),
+    );
+    const step = Math.max(2.5, Math.min(6, w * 0.55));
+    const sampledLines = polylines
+      .map((pl) => subdivideSmartPolyline(pl, step))
+      .filter((pl) => pl.length >= 2);
+    if (sampledLines.length === 0) return;
+
+    const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    for (let pass = 0; pass < profile.passes; pass++) {
+      const passWidth = Math.max(1, w * (pass === 0 ? 0.56 : 0.32));
+      ctx.lineWidth = passWidth;
+      ctx.globalAlpha = baseAlpha * (pass === 0 ? profile.passAlpha : profile.passAlpha * 0.72);
+      const maxJitter = w * profile.jitterRatio;
+
+      for (const pl of sampledLines) {
+        ctx.beginPath();
+        let penDown = false;
+        for (let i = 0; i < pl.length; i++) {
+          const prev = pl[Math.max(0, i - 1)];
+          const next = pl[Math.min(pl.length - 1, i + 1)];
+          const tx = next.x - prev.x;
+          const ty = next.y - prev.y;
+          const tLen = Math.hypot(tx, ty) || 1;
+          const nx = -ty / tLen;
+          const ny = tx / tLen;
+          const jitter = (rng() * 2 - 1) * maxJitter;
+          const px = pl[i].x + nx * jitter;
+          const py = pl[i].y + ny * jitter;
+
+          if (!penDown) {
+            ctx.moveTo(px, py);
+            penDown = true;
+          } else if (i < pl.length - 1 && rng() < profile.gapProb) {
+            // 紙目の引っかかりによる微細な途切れ
+            ctx.moveTo(px, py);
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+        ctx.stroke();
+      }
+    }
+
+    if (profile.grainDensity > 0 && typeof ctx.rect === "function") {
+      ctx.globalAlpha = baseAlpha * 0.3;
+      ctx.beginPath();
+      for (const pl of sampledLines) {
+        for (let i = 0; i < pl.length; i++) {
+          if (rng() > profile.grainDensity) continue;
+          const prev = pl[Math.max(0, i - 1)];
+          const next = pl[Math.min(pl.length - 1, i + 1)];
+          const tx = next.x - prev.x;
+          const ty = next.y - prev.y;
+          const tLen = Math.hypot(tx, ty) || 1;
+          const nx = -ty / tLen;
+          const ny = tx / tLen;
+          const spread = (rng() * 2 - 1) * w * 0.45;
+          const r = Math.max(0.6, w * (0.1 + rng() * 0.14));
+          const px = pl[i].x + nx * spread;
+          const py = pl[i].y + ny * spread;
+          ctx.rect(px - r, py - r, r * 2, r * 2);
+        }
+      }
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = baseAlpha;
+    ctx.restore();
+  }
+
+  /**
    * 放射グラデーションの start/end (TSD.TransformGradientArchive) を描画ボックスへ写像する
    */
   function mapGradientPoint(pt, rx, ry, absW, absH, baseNaturalSize) {
@@ -5224,7 +5915,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
    */
   function drawBoxReflection(ctx, reflection, rx, ry, absW, absH, drawContentFn) {
     if (!reflection || typeof reflection !== "object") return;
-    const reflOpacity = Math.min(1, Math.max(0, Number(reflection.opacity ?? 1)));
+    const rawOpacity = Number(reflection.opacity);
+    const reflOpacity = Number.isFinite(rawOpacity) ? Math.min(1, Math.max(0, rawOpacity)) : 0;
     if (reflOpacity <= 0) return;
     const slices = 3;
     const sliceH = absH / slices;
@@ -5256,6 +5948,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     clearCanvasShadow,
     drawBoxShadowUnderlay,
     smartStrokeDashPattern,
+    hasActiveSmartStroke,
+    drawSmartStrokeBrush,
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
@@ -5918,7 +6612,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       const mult = rawAmt > 0 ? rawAmt : 1.0;
       const scaledBase = baseAscDesc * mult;
       extraAboveBaseline = Math.max(0, scaledBase - baseAscDesc);
-      lineHeightPx = Math.max(maxFs * 0.5, scaledBase + leadingPx);
+      // 段落前余白(spaceBefore)と併用される 0.2 等の上限クランプ解除（下限1pxのみ維持）
+      lineHeightPx = Math.max(1, scaledBase + leadingPx);
     }
 
     return {
@@ -6360,7 +7055,12 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     const hasExplicitHeight = Number(block.geomHeight || 0) > 0 || Boolean(block.hasExplicitBox);
 
     let wrapWidth = isAutoWidthBox
-      ? Number.POSITIVE_INFINITY
+      ? (align === "left" &&
+          Math.abs(Number(block.angle || 0)) < 0.01 &&
+          boxLeft >= 0 &&
+          boxLeft < sceneW - 100
+        ? Math.max(200, Math.max(rawW, sceneW - boxLeft) - pad.left - pad.right)
+        : Number.POSITIVE_INFINITY)
       : Math.max(20, rawW - pad.left - pad.right);
 
     const columnGeom = isAutoWidthBox
@@ -6683,6 +7383,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     applyCanvasShadow,
     clearCanvasShadow,
     drawBoxShadowUnderlay,
+    hasActiveSmartStroke,
+    drawSmartStrokeBrush,
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
@@ -6889,7 +7591,15 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     };
   }
 
-  function recalibrateConnectionElements(elements, originX, originY, fromBounds, toBounds) {
+  function recalibrateConnectionElements(
+    elements,
+    originX,
+    originY,
+    fromBounds,
+    toBounds,
+    anchorMarginFrom = 5,
+    anchorMarginTo = 5,
+  ) {
     const list = elements || [];
     const absOf = (p) => ({ x: originX + Number(p?.x || 0), y: originY + Number(p?.y || 0) });
     let total = 0;
@@ -6908,10 +7618,18 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
     const fromCenter = getBoxCenter(fromBounds);
     const toCenter = getBoxCenter(toBounds);
-    const p0New = fromCenter && Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
+    const fromAlreadyAnchored = Boolean(
+      fromBounds && isPointInsideBox(p0Old.x, p0Old.y, fromBounds, anchorMarginFrom),
+    );
+    const toAlreadyAnchored = Boolean(
+      toBounds && isPointInsideBox(pLastOld.x, pLastOld.y, toBounds, anchorMarginTo),
+    );
+    const p0New = fromCenter && !fromAlreadyAnchored &&
+        Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
       ? fromCenter
       : p0Old;
-    const pLastNew = toCenter && Math.hypot(toCenter.x - pLastOld.x, toCenter.y - pLastOld.y) > 5
+    const pLastNew = toCenter && !toAlreadyAnchored &&
+        Math.hypot(toCenter.x - pLastOld.x, toCenter.y - pLastOld.y) > 5
       ? toCenter
       : pLastOld;
     if (p0New === p0Old && pLastNew === pLastOld) return null;
@@ -7038,12 +7756,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       }));
     }
 
+    const fromAnchorMargin = Math.max(5, (Number(item.pathInfo?.outsetFrom) || 0) + 2);
+    const toAnchorMargin = Math.max(5, (Number(item.pathInfo?.outsetTo) || 0) + 2);
     const recalibrated = recalibrateConnectionElements(
       elements,
       item.x,
       item.y,
       item.fromBounds,
       item.toBounds,
+      fromAnchorMargin,
+      toAnchorMargin,
     );
     if (recalibrated) elements = recalibrated;
 
@@ -7178,6 +7900,115 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     ctx.lineTo(x, y + r);
     ctx.quadraticCurveTo(x, y, x + r, y);
     ctx.closePath();
+  }
+
+  function sampleShapePolylines(pathInfo, rx, ry, absW, absH) {
+    if (pathInfo?.elements?.length > 0) {
+      const natW = Number(pathInfo.naturalWidth) || 0;
+      const natH = Number(pathInfo.naturalHeight) || 0;
+      const sx = natW > 0 ? absW / natW : 1;
+      const sy = natH > 0 ? absH / natH : 1;
+      const polylines = [];
+      let current = [];
+      let curPt = { x: rx, y: ry };
+      const pushCurrent = () => {
+        if (current.length >= 2) polylines.push(current);
+        current = [];
+      };
+      for (const el of pathInfo.elements) {
+        const pts = el.points || [];
+        const t = Number(el.type);
+        if (t === 1 && pts[0]) {
+          pushCurrent();
+          curPt = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          current = [curPt];
+        } else if (t === 2 && pts[0]) {
+          curPt = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          if (current.length === 0) current = [curPt];
+          else current.push(curPt);
+        } else if (t === 3 && pts.length >= 2) {
+          const p0 = curPt;
+          const c = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          const p1 = { x: rx + pts[1].x * sx, y: ry + pts[1].y * sy };
+          if (current.length === 0) current = [p0];
+          for (let i = 1; i <= 12; i++) {
+            const u = i / 12;
+            const omu = 1 - u;
+            current.push({
+              x: omu * omu * p0.x + 2 * omu * u * c.x + u * u * p1.x,
+              y: omu * omu * p0.y + 2 * omu * u * c.y + u * u * p1.y,
+            });
+          }
+          curPt = p1;
+        } else if (t === 4 && pts.length >= 3) {
+          const p0 = curPt;
+          const p1 = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          const p2 = { x: rx + pts[1].x * sx, y: ry + pts[1].y * sy };
+          const p3 = { x: rx + pts[2].x * sx, y: ry + pts[2].y * sy };
+          if (current.length === 0) current = [p0];
+          for (let i = 1; i <= 16; i++) {
+            const u = i / 16;
+            const omu = 1 - u;
+            current.push({
+              x: omu ** 3 * p0.x + 3 * omu ** 2 * u * p1.x + 3 * omu * u ** 2 * p2.x +
+                u ** 3 * p3.x,
+              y: omu ** 3 * p0.y + 3 * omu ** 2 * u * p1.y + 3 * omu * u ** 2 * p2.y +
+                u ** 3 * p3.y,
+            });
+          }
+          curPt = p3;
+        } else if (t === 5 && current.length > 0) {
+          current.push(current[0]);
+          curPt = current[0];
+          pushCurrent();
+        }
+      }
+      pushCurrent();
+      if (polylines.length > 0) return polylines;
+    }
+
+    if (pathInfo?.scalarType === 0) {
+      const natW = Number(pathInfo.naturalWidth) || absW;
+      const scale = natW > 0 ? absW / natW : 1;
+      const r = Math.max(0, Math.min((pathInfo.scalarValue || 12) * scale, absW / 2, absH / 2));
+      if (r > 0) {
+        const pts = [];
+        const corners = [
+          { cx: rx + absW - r, cy: ry + r, a0: -Math.PI / 2 },
+          { cx: rx + absW - r, cy: ry + absH - r, a0: 0 },
+          { cx: rx + r, cy: ry + absH - r, a0: Math.PI / 2 },
+          { cx: rx + r, cy: ry + r, a0: Math.PI },
+        ];
+        for (const c of corners) {
+          for (let i = 0; i <= 4; i++) {
+            const a = c.a0 + (i * Math.PI) / 8;
+            pts.push({ x: c.cx + r * Math.cos(a), y: c.cy + r * Math.sin(a) });
+          }
+        }
+        pts.push(pts[0]);
+        return [pts];
+      }
+    }
+
+    if (pathInfo?.scalarType === 1) {
+      const sides = Math.max(3, Math.round(pathInfo.scalarValue || 5));
+      const cx = rx + absW / 2;
+      const cy = ry + absH / 2;
+      const pts = [];
+      for (let i = 0; i <= sides; i++) {
+        const a = -Math.PI / 2 + ((i % sides) * 2 * Math.PI) / sides;
+        pts.push({ x: cx + (absW / 2) * Math.cos(a), y: cy + (absH / 2) * Math.sin(a) });
+      }
+      return [pts];
+    }
+
+    return [[
+      { x: rx, y: ry },
+      { x: rx + absW, y: ry },
+      { x: rx + absW, y: ry + absH },
+      { x: rx, y: ry + absH },
+      { x: rx, y: ry },
+    ]];
   }
 
   function traceShapePath(ctx, pathInfo, rx, ry, absW, absH) {
@@ -7467,13 +8298,32 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                 ctx.lineDashOffset = Number(style.dashOffset);
               }
             }
+            const smartActive = hasActiveSmartStroke(style);
             if (lineLen > tailTrim + headTrim) {
+              const pStart = { x: x + ux * tailTrim, y: y + uy * tailTrim };
+              const pEnd = { x: x + lineW - ux * headTrim, y: y + lineH - uy * headTrim };
               ctx.beginPath();
-              ctx.moveTo(x + ux * tailTrim, y + uy * tailTrim);
-              ctx.lineTo(x + lineW - ux * headTrim, y + lineH - uy * headTrim);
-              ctx.stroke();
+              ctx.moveTo(pStart.x, pStart.y);
+              ctx.lineTo(pEnd.x, pEnd.y);
+              if (smartActive) {
+                const prevAlpha = Number.isFinite(Number(ctx.globalAlpha))
+                  ? Number(ctx.globalAlpha)
+                  : 1;
+                ctx.save();
+                ctx.globalAlpha = prevAlpha * 0.2;
+                ctx.stroke();
+                ctx.restore();
+                ctx.globalAlpha = prevAlpha;
+              } else {
+                ctx.stroke();
+              }
+              clearStrokeDash(ctx);
+              if (smartActive) {
+                drawSmartStrokeBrush(ctx, [[pStart, pEnd]], style, strokeColor);
+              }
+            } else {
+              clearStrokeDash(ctx);
             }
-            clearStrokeDash(ctx);
 
             const forwardAngle = Math.atan2(lineH, lineW);
             if (style.tailLineEnd) {
@@ -7526,8 +8376,26 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
         }
         if (strokeWidth > 0 && strokeColor) {
           applyStrokeStyle(ctx, style, strokeWidth, strokeColor);
-          ctx.stroke();
-          clearStrokeDash(ctx);
+          if (hasActiveSmartStroke(style)) {
+            const prevAlpha = Number.isFinite(Number(ctx.globalAlpha))
+              ? Number(ctx.globalAlpha)
+              : 1;
+            ctx.save();
+            ctx.globalAlpha = prevAlpha * 0.2;
+            ctx.stroke();
+            ctx.restore();
+            ctx.globalAlpha = prevAlpha;
+            clearStrokeDash(ctx);
+            drawSmartStrokeBrush(
+              ctx,
+              sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
+              style,
+              strokeColor,
+            );
+          } else {
+            ctx.stroke();
+            clearStrokeDash(ctx);
+          }
         }
         if (style.reflection && Number(style.reflection.opacity) > 0) {
           drawBoxReflection(ctx, style.reflection, rx, ry, absW, absH, () => {
@@ -7723,9 +8591,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
             const customSt = table.cellStyles?.[r]?.[c] || null;
             const isHeader = r < (table.headerRows || 0) || c < (table.headerColumns || 0);
             const alternating = table.alternatingRows !== false;
-            const isZebra = alternating && !isHeader && r % 2 === 1;
+            const bodyRowIndex = r - (table.headerRows || 0);
+            const isZebra = alternating && !isHeader && bodyRowIndex >= 0 && bodyRowIndex % 2 === 1;
 
-            if (!(customSt?.transparentFill === true && !cellObj?.fillColor)) {
+            const hasExplicitFill = Boolean(
+              customSt?.fillGradient || cellObj?.fillColor || customSt?.fillColor,
+            );
+            // bodyCellStyle が空 cellFill ({}) を持つ場合でも、交互行有効時は奇数本文行に bandedFillColor を適用する
+            const skipZebraFallback = customSt?.cellTransparentFill === true ||
+              (customSt?.transparentFill === true && !isZebra);
+            if (hasExplicitFill || !skipZebraFallback) {
               const gradFill = customSt?.fillGradient
                 ? buildCanvasFillStyle(ctx, customSt, curX, curY, drawW, drawH)
                 : null;
@@ -7784,6 +8659,9 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                   align: cellAlign,
                   lineHeight: 1.2,
                   fontSize: cellFs,
+                  tabs: customSt?.tabs || null,
+                  defaultTabStops: Number(customSt?.defaultTabStops || 0),
+                  decimalTab: customSt?.decimalTab || null,
                   runs: [{
                     text: lineText,
                     fontSize: cellFs,
@@ -8386,7 +9264,13 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
           ctx.save();
           ctx.scale(scale, scale);
-          const textLines = await CanvasRenderer.#drawScene(ctx, scene, sceneW, sceneH, zipReader);
+          const { textLines, boxLinks } = await CanvasRenderer.#drawScene(
+            ctx,
+            scene,
+            sceneW,
+            sceneH,
+            zipReader,
+          );
           ctx.restore();
 
           const jpegBytes = await CanvasRenderer.#encodeJpeg(canvas, jpegQuality);
@@ -8401,6 +9285,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               sceneWidth: sceneW,
               sceneHeight: sceneH,
               textLines,
+              boxLinks,
             },
           };
         } catch (err) {
@@ -8446,6 +9331,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       }
 
       const textLines = [];
+      const boxLinks = [];
       const charCache = new Map();
       const items = [...(scene.items || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
       for (const item of items) {
@@ -8476,11 +9362,31 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           } else if (item.kind === "text") {
             drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache);
           }
+          if (typeof item.hyperlinkUrl === "string" && item.hyperlinkUrl.trim()) {
+            const lx = item.kind === "text" && Number.isFinite(item.resolvedX)
+              ? Number(item.resolvedX)
+              : Number(item.x) || 0;
+            const ly = item.kind === "text" && Number.isFinite(item.resolvedY)
+              ? Number(item.resolvedY)
+              : Number(item.y) || 0;
+            const lw = Math.abs(Number(item.width) || 0);
+            const lh = Math.abs(Number(item.height) || 0);
+            if (lw > 0 && lh > 0) {
+              boxLinks.push({
+                x: lx,
+                y: ly,
+                width: lw,
+                height: lh,
+                angle: Number(item.angle) || 0,
+                url: item.hyperlinkUrl.trim(),
+              });
+            }
+          }
         } catch {
           // 個別要素のエラーでページ全体の描画を中断しない
         }
       }
-      return textLines;
+      return { textLines, boxLinks };
     }
 
     static async #drawImage(ctx, obj, zipReader) {
