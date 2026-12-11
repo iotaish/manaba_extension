@@ -1549,12 +1549,65 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     return null;
   }
 
+  function resolveArchiveScalarValue(nodeOrVal, un) {
+    if (nodeOrVal === null || nodeOrVal === undefined) return undefined;
+    if (
+      typeof nodeOrVal === "number" || typeof nodeOrVal === "string" ||
+      typeof nodeOrVal === "boolean"
+    ) {
+      return nodeOrVal;
+    }
+    const id = refId(nodeOrVal);
+    const target = id && un?.get ? un.get(id)?.messages?.[0]?.data : nodeOrVal;
+    if (!target || typeof target !== "object") return undefined;
+    for (
+      const k of [
+        "string",
+        "text",
+        "name",
+        "key",
+        "doubleValue",
+        "floatValue",
+        "intValue",
+        "boolValue",
+        "value",
+      ]
+    ) {
+      const v = target[k];
+      if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") {
+        return v;
+      }
+    }
+    return undefined;
+  }
+
+  function resolveSmartStrokeParameters(pv, un) {
+    if (!pv || typeof pv !== "object") return null;
+    const out = {};
+    if (Array.isArray(pv.entries)) {
+      for (const entry of pv.entries) {
+        const k = resolveArchiveScalarValue(entry?.key, un);
+        const v = resolveArchiveScalarValue(entry?.value, un);
+        if (typeof k === "string" && k && v !== undefined) {
+          out[k] = v;
+        }
+      }
+    } else {
+      for (const [k, rawV] of Object.entries(pv)) {
+        const v = resolveArchiveScalarValue(rawV, un);
+        if (k && v !== undefined) out[k] = v;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+
   /**
    * TSD.StrokeArchive を3値正規化する (undefined=未設定/継承, null=TSDEmptyPattern 明示クリア, obj=有効)
    * @param {object | null | undefined} stroke
+   * @param {Map<string, object> | null} [un]
    * @returns {object | null | undefined}
    */
-  function parseStrokeArchive(stroke) {
+  function parseStrokeArchive(stroke, un = null) {
     if (!stroke || typeof stroke !== "object") return undefined;
     const patternType = stroke.pattern?.type;
     if (patternType === 2) return null;
@@ -1562,16 +1615,31 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     const caps = ["butt", "round", "square"];
     const joins = ["miter", "round", "bevel"];
     const rawDash = stroke.pattern?.pattern;
+    const rawCount = stroke.pattern?.count;
+    const patternCount = Number.isFinite(rawCount)
+      ? Math.max(0, Math.round(Number(rawCount)))
+      : null;
+    const effectiveDashSource = Array.isArray(rawDash)
+      ? (patternCount !== null && patternCount > 0
+        ? rawDash.slice(0, patternCount)
+        : patternCount === 0
+        ? []
+        : rawDash)
+      : null;
     let dashPattern;
-    if (patternType !== 1 && Array.isArray(rawDash) && rawDash.some((n) => Number(n) > 0)) {
-      dashPattern = rawDash.filter((n) => Number(n) > 0).map(Number);
-    } else if (patternType === 1) {
+    if (
+      patternType !== 1 && Array.isArray(effectiveDashSource) &&
+      effectiveDashSource.some((n) => Number(n) > 0)
+    ) {
+      dashPattern = effectiveDashSource.filter((n) => Number(n) > 0).map(Number);
+    } else if (patternType === 1 || patternCount === 0) {
       dashPattern = null;
     }
 
     let smartStroke;
     if (stroke.smartStroke && typeof stroke.smartStroke === "object") {
       const ss = stroke.smartStroke;
+      const paramValues = resolveSmartStrokeParameters(ss.parameterValues, un);
       smartStroke = {
         strokeName: typeof ss.strokeName === "string" && ss.strokeName ? ss.strokeName : null,
         randomSeed: Number.isFinite(ss.randomSeed) ? Number(ss.randomSeed) : null,
@@ -1579,6 +1647,34 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           ? Number(ss.patternOffsetDistance)
           : null,
       };
+      if (paramValues) {
+        smartStroke.parameterValues = paramValues;
+      }
+    }
+
+    let frame;
+    if (stroke.frame && typeof stroke.frame === "object") {
+      const fr = stroke.frame;
+      const frameName = typeof fr.frameName === "string" && fr.frameName ? fr.frameName : null;
+      if (frameName) {
+        frame = {
+          frameName,
+          assetScale: Number.isFinite(fr.assetScale) && Number(fr.assetScale) > 0
+            ? Number(fr.assetScale)
+            : 1,
+        };
+      } else {
+        frame = null;
+      }
+    }
+
+    let patternedStroke;
+    if (stroke.patternedStroke && typeof stroke.patternedStroke === "object") {
+      const ps = stroke.patternedStroke;
+      const patternName = typeof ps.patternName === "string" && ps.patternName
+        ? ps.patternName
+        : null;
+      patternedStroke = patternName ? { patternName } : null;
     }
 
     return {
@@ -1592,13 +1688,44 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       dashPattern,
       dashOffset: Number.isFinite(stroke.pattern?.phase) ? Number(stroke.pattern.phase) : undefined,
       smartStroke,
+      frame,
+      patternedStroke,
     };
+  }
+
+  /**
+   * parseStrokeArchive() の結果をコンパクトな描画用ストロークオブジェクトへ正規化する
+   * (既存スナップショット互換のため付加属性は有効時のみ付与する)
+   * @param {object | null | undefined} parsed
+   * @param {string} [fallbackColor]
+   * @param {number} [fallbackWidth]
+   * @returns {object | null | undefined}
+   */
+  function buildCompactStrokeStyle(parsed, fallbackColor = "#000000", fallbackWidth = undefined) {
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const out = {
+      color: parsed.color || fallbackColor,
+      width: Number.isFinite(parsed.width) ? parsed.width : fallbackWidth,
+      dashPattern: parsed.dashPattern ?? null,
+    };
+    if (Number.isFinite(parsed.dashOffset) && parsed.dashOffset !== 0) {
+      out.dashOffset = parsed.dashOffset;
+    }
+    if (parsed.cap) out.strokeCap = parsed.cap;
+    if (parsed.join) out.strokeJoin = parsed.join;
+    if (Number.isFinite(parsed.miterLimit) && parsed.miterLimit > 0) {
+      out.miterLimit = parsed.miterLimit;
+    }
+    if (parsed.smartStroke?.strokeName) out.smartStroke = parsed.smartStroke;
+    if (parsed.frame?.frameName) out.frame = parsed.frame;
+    if (parsed.patternedStroke?.patternName) out.patternedStroke = parsed.patternedStroke;
+    return out;
   }
 
   /**
    * TSD.StrokeArchive をセル罫線用に正規化する (undefined=未設定, null=TSDEmptyPattern/width<=0 明示クリア)
    * @param {object | null | undefined} stroke
-   * @returns {{ color: string, width: number, dashPattern: number[] | null } | null | undefined}
+   * @returns {object | null | undefined}
    */
   function parseCellStroke(stroke) {
     if (!stroke || typeof stroke !== "object") return undefined;
@@ -1606,11 +1733,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     if (parsed === null) return null;
     const width = Number(stroke.width || 0);
     if (!(width > 0)) return null;
-    return {
-      color: parsed?.color || "#000000",
-      width,
-      dashPattern: parsed?.dashPattern ?? null,
-    };
+    return buildCompactStrokeStyle({ ...parsed, width }, "#000000", width);
   }
 
   /**
@@ -1633,6 +1756,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       dashPattern: null,
       dashOffset: null,
       smartStroke: null,
+      frame: null,
+      patternedStroke: null,
       shadow: null,
       reflection: null,
       headLineEnd: null,
@@ -1662,7 +1787,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               resolved.fillImage = parsedFill.fillImage;
             }
             if (sp.stroke && typeof sp.stroke === "object") {
-              const parsedStroke = parseStrokeArchive(sp.stroke);
+              const parsedStroke = parseStrokeArchive(sp.stroke, un);
               if (parsedStroke === null) {
                 resolved.strokeWidth = 0;
                 resolved.strokeColor = null;
@@ -1672,6 +1797,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                 resolved.dashPattern = null;
                 resolved.dashOffset = null;
                 resolved.smartStroke = null;
+                resolved.frame = null;
+                resolved.patternedStroke = null;
               } else if (parsedStroke) {
                 if (parsedStroke.color !== undefined) resolved.strokeColor = parsedStroke.color;
                 if (parsedStroke.width !== undefined) resolved.strokeWidth = parsedStroke.width;
@@ -1688,6 +1815,12 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                 }
                 if (parsedStroke.smartStroke !== undefined) {
                   resolved.smartStroke = parsedStroke.smartStroke;
+                }
+                if (parsedStroke.frame !== undefined) {
+                  resolved.frame = parsedStroke.frame;
+                }
+                if (parsedStroke.patternedStroke !== undefined) {
+                  resolved.patternedStroke = parsedStroke.patternedStroke;
                 }
               }
             }
@@ -2013,11 +2146,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           if (parsedStroke === null) {
             next.paraBorderStroke = null;
           } else if (parsedStroke) {
-            next.paraBorderStroke = {
-              color: parsedStroke.color || "#000000",
-              width: Number.isFinite(parsedStroke.width) ? parsedStroke.width : undefined,
-              dashPattern: parsedStroke.dashPattern ?? null,
-            };
+            next.paraBorderStroke = buildCompactStrokeStyle(parsedStroke, "#000000", undefined);
           }
         }
         applyNullableProp(next, "ruleOffset", pp.ruleOffsetNull, pp.ruleOffset, parsePoint);
@@ -2274,6 +2403,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     parseLineEnd,
     normalizeColumnsArchive,
     parseStrokeArchive,
+    buildCompactStrokeStyle,
     parseCellStroke,
     resolveShapeStyle,
     resolveColumnStyle,
@@ -4263,7 +4393,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
   const extractor = root._extractor ?? (root._extractor = {});
   const { refId, toRgba, walkStyleChain } = root._shared.style;
-  const { parseFillArchive, parseStrokeArchive } = extractor.style;
+  const { parseFillArchive, parseStrokeArchive, buildCompactStrokeStyle } = extractor.style;
   const { extractRichText } = extractor.text;
 
   /**
@@ -4579,11 +4709,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       if (chartStyle.tschchartinfodefaultshowborder !== false) {
         const bs = parseStrokeArchive(chartStyle.tschchartinfodefaultborderstroke);
         if (bs && Number(bs.width) > 0) {
-          details.borderStroke = {
-            color: bs.color || "#000000",
-            width: bs.width,
-            dashPattern: bs.dashPattern ?? null,
-          };
+          details.borderStroke = buildCompactStrokeStyle(bs, "#000000", bs.width);
         }
       }
       if (chartStyle.tschchartinfodefaulttitlecolor) {
@@ -4604,11 +4730,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       if (legendStyle.tschlegendmodeldefaultstroke) {
         const ls = parseStrokeArchive(legendStyle.tschlegendmodeldefaultstroke);
         if (ls && Number(ls.width) > 0) {
-          details.legendStroke = {
-            color: ls.color || "#000000",
-            width: ls.width,
-            dashPattern: ls.dashPattern ?? null,
-          };
+          details.legendStroke = buildCompactStrokeStyle(ls, "#000000", ls.width);
         }
       }
     }
@@ -4811,10 +4933,12 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
   function buildMediaStyle(shapeStyle) {
     const hasMediaDecoration = shapeStyle.strokeWidth > 0 ||
+      Boolean(shapeStyle.frame?.frameName) ||
+      Boolean(shapeStyle.patternedStroke?.patternName) ||
       Boolean(shapeStyle.shadow) ||
       Boolean(shapeStyle.reflection);
     if (!hasMediaDecoration) return null;
-    return {
+    const out = {
       strokeColor: shapeStyle.strokeColor || null,
       strokeWidth: shapeStyle.strokeWidth || 0,
       strokeCap: shapeStyle.strokeCap || null,
@@ -4825,6 +4949,9 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       shadow: shapeStyle.shadow || null,
       reflection: shapeStyle.reflection || null,
     };
+    if (shapeStyle.frame?.frameName) out.frame = shapeStyle.frame;
+    if (shapeStyle.patternedStroke?.patternName) out.patternedStroke = shapeStyle.patternedStroke;
+    return out;
   }
 
   class RichKeynoteExtractor {
@@ -5267,6 +5394,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
             Boolean(shapeStyle.fillGradient) ||
             Boolean(shapeStyle.fillImage?.bytes) ||
             Boolean(shapeStyle.shadow) ||
+            Boolean(shapeStyle.frame?.frameName) ||
+            Boolean(shapeStyle.patternedStroke?.patternName) ||
             shapeStyle.strokeWidth > 0 ||
             Boolean(shapeStyle.headLineEnd) ||
             Boolean(shapeStyle.tailLineEnd);
@@ -5589,6 +5718,71 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   }
 
   /**
+   * 異なる命名系（shapeStyle と border/cell/paraBorder ストローク）を共通表現へ正規化する
+   * @param {object | null | undefined} style
+   * @param {number} [overrideWidth]
+   * @param {string} [overrideColor]
+   * @returns {object}
+   */
+  function normalizeStrokeStyle(style, overrideWidth, overrideColor) {
+    const s = style || {};
+    const strokeWidth = overrideWidth !== undefined
+      ? Number(overrideWidth)
+      : Number(s.strokeWidth ?? s.width ?? 0);
+    return {
+      strokeColor: overrideColor || s.strokeColor || s.color || "#000000",
+      strokeWidth,
+      strokeCap: s.strokeCap || s.cap || null,
+      strokeJoin: s.strokeJoin || s.join || null,
+      miterLimit: Number.isFinite(s.miterLimit) ? Number(s.miterLimit) : null,
+      dashPattern: s.dashPattern || null,
+      dashOffset: Number.isFinite(s.dashOffset) ? Number(s.dashOffset) : null,
+      smartStroke: s.smartStroke || null,
+      frame: s.frame || null,
+      patternedStroke: s.patternedStroke || null,
+    };
+  }
+
+  /**
+   * TSD.PatternedStrokeArchive の patternName から決定的な破線パターンを解決する
+   * @param {object} style
+   * @returns {number[] | null}
+   */
+  function patternedStrokeDashPattern(style) {
+    const ps = style?.patternedStroke;
+    if (!ps || typeof ps !== "object") return null;
+    const name = typeof ps.patternName === "string" ? ps.patternName.trim().toLowerCase() : "";
+    if (!name) return null;
+    const w = Math.max(1, Number(style?.strokeWidth ?? style?.width) || 2);
+    if (/dot/.test(name) && !/dash/.test(name)) {
+      return [Number(w.toFixed(3)), Number((w * 1.4).toFixed(3))];
+    }
+    if (/dash.*dot|dot.*dash/.test(name)) {
+      return [
+        Number((w * 4).toFixed(3)),
+        Number((w * 1.5).toFixed(3)),
+        Number(w.toFixed(3)),
+        Number((w * 1.5).toFixed(3)),
+      ];
+    }
+    if (/short/.test(name)) {
+      return [Number((w * 2).toFixed(3)), Number((w * 1.5).toFixed(3))];
+    }
+    if (/long/.test(name)) {
+      return [Number((w * 5).toFixed(3)), Number((w * 2).toFixed(3))];
+    }
+    let hash = 2166136261 >>> 0;
+    for (let i = 0; i < name.length; i++) {
+      hash ^= name.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    return [
+      Number((w * (1.8 + (hash % 30) / 10)).toFixed(3)),
+      Number((w * (1.0 + ((hash >>> 6) % 20) / 10)).toFixed(3)),
+    ];
+  }
+
+  /**
    * smartStroke (TSD.SmartStrokeArchive) の strokeName から決定的なブラシ風 dash パターンを生成する
    * @param {object} style
    * @returns {number[] | null}
@@ -5603,7 +5797,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       hash ^= name.charCodeAt(i);
       hash = Math.imul(hash, 16777619) >>> 0;
     }
-    const w = Math.max(1, Number(style.strokeWidth) || 1);
+    const w = Math.max(1, Number(style?.strokeWidth ?? style?.width) || 1);
     const unit = Math.max(2, w * 0.8);
     const on = unit * (0.55 + (hash % 45) / 100);
     const off = unit * (0.2 + ((hash >>> 7) % 55) / 100);
@@ -5621,7 +5815,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     if (Array.isArray(style?.dashPattern) && style.dashPattern.some((n) => Number(n) > 0)) {
       return style.dashPattern.filter((n) => Number(n) > 0).map(Number);
     }
-    return smartStrokeDashPattern(style);
+    return smartStrokeDashPattern(style) || patternedStrokeDashPattern(style);
   }
 
   /**
@@ -5632,16 +5826,17 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
    * @param {string} [overrideColor]
    */
   function applyStrokeStyle(ctx, style, overrideWidth, overrideColor) {
-    ctx.strokeStyle = overrideColor || style.strokeColor || "#000000";
-    ctx.lineWidth = overrideWidth !== undefined ? overrideWidth : Number(style.strokeWidth);
-    if (style.strokeCap) ctx.lineCap = style.strokeCap;
-    if (style.strokeJoin) ctx.lineJoin = style.strokeJoin;
-    if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
-    const dash = resolveStrokeDash(style);
+    const norm = normalizeStrokeStyle(style, overrideWidth, overrideColor);
+    ctx.strokeStyle = norm.strokeColor;
+    ctx.lineWidth = norm.strokeWidth;
+    if (norm.strokeCap) ctx.lineCap = norm.strokeCap;
+    if (norm.strokeJoin) ctx.lineJoin = norm.strokeJoin;
+    if (Number.isFinite(norm.miterLimit)) ctx.miterLimit = norm.miterLimit;
+    const dash = resolveStrokeDash(norm);
     if (dash) {
       ctx.setLineDash(dash);
-      if (Number.isFinite(style?.dashOffset) && style.dashOffset !== 0) {
-        ctx.lineDashOffset = Number(style.dashOffset);
+      if (Number.isFinite(norm.dashOffset) && norm.dashOffset !== 0) {
+        ctx.lineDashOffset = norm.dashOffset;
       }
     }
   }
@@ -5665,7 +5860,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     return true;
   }
 
-  function hashSmartStrokeSeed(strokeName, randomSeed) {
+  function hashSmartStrokeSeed(strokeName, randomSeed, patternOffsetDistance = null) {
     let hash = 2166136261 >>> 0;
     for (let i = 0; i < strokeName.length; i++) {
       hash ^= strokeName.charCodeAt(i);
@@ -5674,7 +5869,11 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     const seedVal = Number.isFinite(Number(randomSeed))
       ? Math.abs(Math.round(Number(randomSeed)))
       : 0;
-    return (hash ^ Math.imul(seedVal + 1, 2654435761)) >>> 0;
+    const offsetVal = Number.isFinite(Number(patternOffsetDistance))
+      ? Math.abs(Math.round(Number(patternOffsetDistance) * 100))
+      : 0;
+    return (hash ^ Math.imul(seedVal + 1, 2654435761) ^ Math.imul(offsetVal + 1, 1597334677)) >>>
+      0;
   }
 
   function createSmartStrokeRng(seed) {
@@ -5687,15 +5886,105 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     };
   }
 
-  function resolveSmartStrokeProfile(strokeName) {
+  function clampUnit(n, min = 0, max = 1) {
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function resolveSmartStrokeProfile(strokeName, parameterValues = null) {
     const name = String(strokeName || "").toLowerCase();
+    let base;
     if (/chalk|pastel|crayon/.test(name)) {
-      return { passes: 3, jitterRatio: 0.28, gapProb: 0.14, grainDensity: 0.75, passAlpha: 0.44 };
+      base = {
+        passes: 3,
+        jitterRatio: 0.28,
+        gapProb: 0.14,
+        grainDensity: 0.75,
+        passAlpha: 0.44,
+        widthSpread: 1,
+        angleBias: 0,
+      };
+    } else if (/charcoal|pencil|graphite/.test(name)) {
+      base = {
+        passes: 3,
+        jitterRatio: 0.2,
+        gapProb: 0.08,
+        grainDensity: 0.48,
+        passAlpha: 0.52,
+        widthSpread: 0.95,
+        angleBias: 0,
+      };
+    } else if (/watercolor|wash|aquarelle/.test(name)) {
+      base = {
+        passes: 4,
+        jitterRatio: 0.24,
+        gapProb: 0.03,
+        grainDensity: 0.18,
+        passAlpha: 0.30,
+        widthSpread: 1.25,
+        angleBias: 0,
+      };
+    } else if (/calligraphy|nib|fountain|ink/.test(name)) {
+      base = {
+        passes: 2,
+        jitterRatio: 0.06,
+        gapProb: 0.01,
+        grainDensity: 0.08,
+        passAlpha: 0.72,
+        widthSpread: 0.9,
+        angleBias: 0.65,
+      };
+    } else if (/brush|paint|sumi|dry/.test(name)) {
+      base = {
+        passes: 4,
+        jitterRatio: 0.22,
+        gapProb: 0.11,
+        grainDensity: 0.35,
+        passAlpha: 0.42,
+        widthSpread: 1.1,
+        angleBias: 0.2,
+      };
+    } else if (/marker|felt|highlighter/.test(name)) {
+      base = {
+        passes: 2,
+        jitterRatio: 0.08,
+        gapProb: 0.02,
+        grainDensity: 0.12,
+        passAlpha: 0.64,
+        widthSpread: 1.05,
+        angleBias: 0,
+      };
+    } else {
+      base = {
+        passes: 2,
+        jitterRatio: 0.14,
+        gapProb: 0.04,
+        grainDensity: 0.25,
+        passAlpha: 0.58,
+        widthSpread: 1,
+        angleBias: 0,
+      };
     }
-    if (/charcoal|pencil|graphite/.test(name)) {
-      return { passes: 3, jitterRatio: 0.2, gapProb: 0.08, grainDensity: 0.48, passAlpha: 0.52 };
+
+    if (parameterValues && typeof parameterValues === "object") {
+      for (const [rawKey, rawVal] of Object.entries(parameterValues)) {
+        const val = Number(rawVal);
+        if (!Number.isFinite(val) || val < 0) continue;
+        const k = rawKey.toLowerCase();
+        const factor = val > 2 ? Math.min(2.5, val / 100) : Math.max(0.1, val);
+        if (/rough|jitter|noise|wobble/.test(k)) {
+          base.jitterRatio = clampUnit(base.jitterRatio * factor, 0.02, 0.65);
+        } else if (/grain|density|texture|speckle/.test(k)) {
+          base.grainDensity = clampUnit(base.grainDensity * factor, 0, 1);
+        } else if (/gap|break|skip|dry/.test(k)) {
+          base.gapProb = clampUnit(base.gapProb * factor, 0, 0.5);
+        } else if (/alpha|opacity|pressure|flow/.test(k)) {
+          base.passAlpha = clampUnit(base.passAlpha * factor, 0.15, 0.95);
+        } else if (/width|scale|spread/.test(k)) {
+          base.widthSpread = clampUnit(base.widthSpread * factor, 0.5, 2.5);
+        }
+      }
     }
-    return { passes: 2, jitterRatio: 0.14, gapProb: 0.04, grainDensity: 0.25, passAlpha: 0.58 };
+    return base;
   }
 
   function subdivideSmartPolyline(pts, step, maxPoints = 400) {
@@ -5732,11 +6021,19 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     if (!hasActiveSmartStroke(style) || !Array.isArray(polylines) || polylines.length === 0) {
       return;
     }
-    const w = Math.max(1, Number(style.strokeWidth) || 1);
-    const color = overrideColor || style.strokeColor || "#000000";
-    const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
+    const norm = normalizeStrokeStyle(style, undefined, overrideColor);
+    const w = Math.max(1, Number(norm.strokeWidth) || 1);
+    const color = norm.strokeColor;
+    const profile = resolveSmartStrokeProfile(
+      norm.smartStroke.strokeName,
+      norm.smartStroke.parameterValues,
+    );
     const rng = createSmartStrokeRng(
-      hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed),
+      hashSmartStrokeSeed(
+        norm.smartStroke.strokeName,
+        norm.smartStroke.randomSeed,
+        norm.smartStroke.patternOffsetDistance,
+      ),
     );
     const step = Math.max(2.5, Math.min(6, w * 0.55));
     const sampledLines = polylines
@@ -5752,7 +6049,8 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     ctx.lineJoin = "round";
 
     for (let pass = 0; pass < profile.passes; pass++) {
-      const passWidth = Math.max(1, w * (pass === 0 ? 0.56 : 0.32));
+      const passScale = (pass === 0 ? 0.56 : 0.32) * (profile.widthSpread || 1);
+      const passWidth = Math.max(1, w * passScale);
       ctx.lineWidth = passWidth;
       ctx.globalAlpha = baseAlpha * (pass === 0 ? profile.passAlpha : profile.passAlpha * 0.72);
       const maxJitter = w * profile.jitterRatio;
@@ -5768,7 +6066,10 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           const tLen = Math.hypot(tx, ty) || 1;
           const nx = -ty / tLen;
           const ny = tx / tLen;
-          const jitter = (rng() * 2 - 1) * maxJitter;
+          const biasScale = profile.angleBias
+            ? 1 + profile.angleBias * Math.abs((tx * 0.707 + ty * 0.707) / tLen)
+            : 1;
+          const jitter = (rng() * 2 - 1) * maxJitter * biasScale;
           const px = pl[i].x + nx * jitter;
           const py = pl[i].y + ny * jitter;
 
@@ -5811,6 +6112,243 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 
     ctx.globalAlpha = baseAlpha;
     ctx.restore();
+  }
+
+  /**
+   * ポリライン群の外接矩形を算出する
+   * @param {Array<Array<{ x: number, y: number }>>} polylines
+   * @returns {{ minX: number, minY: number, maxX: number, maxY: number } | null}
+   */
+  function computePolylinesBounds(polylines) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const pl of polylines || []) {
+      for (const pt of pl || []) {
+        if (!Number.isFinite(pt?.x) || !Number.isFinite(pt?.y)) continue;
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { minX, minY, maxX, maxY };
+  }
+
+  /**
+   * 塗りつぶし矢尻等の閉領域に smartStroke（チョーク等の粒状かすれと輪郭ブラシ）を描画する
+   * 呼び出し前に ctx 上で対象パスがトレース済みである前提
+   * @param {object} ctx
+   * @param {Array<Array<{ x: number, y: number }>>} polylines
+   * @param {object} style
+   * @param {string} [overrideColor]
+   * @returns {boolean}
+   */
+  function drawSmartStrokeFilledRegion(ctx, polylines, style, overrideColor) {
+    if (!hasActiveSmartStroke(style) || !Array.isArray(polylines) || polylines.length === 0) {
+      return false;
+    }
+    const bounds = computePolylinesBounds(polylines);
+    if (!bounds) return false;
+    const bw = Math.max(0, bounds.maxX - bounds.minX);
+    const bh = Math.max(0, bounds.maxY - bounds.minY);
+    if (bw <= 1e-6 && bh <= 1e-6) return false;
+
+    const norm = normalizeStrokeStyle(style, undefined, overrideColor);
+    const w = Math.max(1.5, Number(norm.strokeWidth) || 2);
+    const color = norm.strokeColor;
+    const profile = resolveSmartStrokeProfile(
+      norm.smartStroke.strokeName,
+      norm.smartStroke.parameterValues,
+    );
+    const rng = createSmartStrokeRng(
+      hashSmartStrokeSeed(
+        norm.smartStroke.strokeName,
+        norm.smartStroke.randomSeed,
+        norm.smartStroke.patternOffsetDistance,
+      ) ^ 0x9e3779b9,
+    );
+    const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+
+    ctx.save();
+    if (typeof ctx.clip === "function") {
+      ctx.clip();
+    }
+    ctx.fillStyle = color;
+    ctx.globalAlpha = baseAlpha * Math.max(0.28, 0.56 - profile.gapProb * 1.4);
+    ctx.fill();
+
+    if (typeof ctx.rect === "function") {
+      const cell = Math.max(1.3, Math.min(2.2, w * 0.25), Math.max(bw, bh) / 36);
+      const skipProb = Math.min(0.45, profile.gapProb * 1.4);
+      ctx.globalAlpha = baseAlpha * 0.88;
+      ctx.beginPath();
+      for (let gy = bounds.minY; gy <= bounds.maxY; gy += cell) {
+        for (let gx = bounds.minX; gx <= bounds.maxX; gx += cell) {
+          if (rng() < skipProb) continue;
+          const jx = (rng() * 2 - 1) * cell * 0.35;
+          const jy = (rng() * 2 - 1) * cell * 0.35;
+          const rw = cell * (0.65 + rng() * 0.5);
+          const rh = cell * (0.65 + rng() * 0.5);
+          ctx.rect(gx + jx, gy + jy, rw, rh);
+        }
+      }
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.globalAlpha = baseAlpha;
+
+    const edgeWidth = Math.max(1.5, Math.min(w * 0.45, 4));
+    drawSmartStrokeBrush(
+      ctx,
+      polylines,
+      { ...norm, strokeWidth: edgeWidth, strokeColor: color },
+      color,
+    );
+    return true;
+  }
+
+  /**
+   * ctx 上でトレース済みの現行パスに対し、通常線・破線・smartStroke ブラシを一貫して描画する
+   * @param {object} ctx
+   * @param {object | null | undefined} style
+   * @param {() => Array<Array<{ x: number, y: number }>>} [getPolylinesFn]
+   * @param {number} [overrideWidth]
+   * @param {string} [overrideColor]
+   */
+  function strokeCurrentPath(ctx, style, getPolylinesFn, overrideWidth, overrideColor) {
+    const norm = normalizeStrokeStyle(style, overrideWidth, overrideColor);
+    const hasDash = Boolean(resolveStrokeDash(norm));
+    applyStrokeStyle(ctx, norm);
+    if (hasActiveSmartStroke(norm) && typeof getPolylinesFn === "function") {
+      const prevAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+      ctx.save();
+      ctx.globalAlpha = prevAlpha * 0.2;
+      ctx.stroke();
+      ctx.restore();
+      ctx.globalAlpha = prevAlpha;
+      if (hasDash) clearStrokeDash(ctx);
+      drawSmartStrokeBrush(ctx, getPolylinesFn(), norm, norm.strokeColor);
+    } else {
+      ctx.stroke();
+      if (hasDash) clearStrokeDash(ctx);
+    }
+  }
+
+  /**
+   * 矩形枠に対して通常線・破線・smartStroke ブラシを一貫して描画する
+   * @param {object} ctx
+   * @param {number} x
+   * @param {number} y
+   * @param {number} w
+   * @param {number} h
+   * @param {object | null | undefined} style
+   * @param {number} [overrideWidth]
+   * @param {string} [overrideColor]
+   */
+  function drawFrameBorder(
+    ctx,
+    rx,
+    ry,
+    absW,
+    absH,
+    frame,
+    strokeColor,
+    strokeWidth,
+    tracePathFn = null,
+  ) {
+    if (!frame?.frameName || absW <= 0 || absH <= 0) return false;
+    const scale = Number.isFinite(Number(frame.assetScale)) && Number(frame.assetScale) > 0
+      ? Number(frame.assetScale)
+      : 1;
+    const w = Math.max(2, (Number(strokeWidth) || 3) * scale * 1.5);
+    const color = strokeColor || "#1f2937";
+    const name = String(frame.frameName).toLowerCase();
+    const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+    const cx = rx + absW / 2;
+    const cy = ry + absH / 2;
+
+    const strokeContour = (inset = 0) => {
+      if (inset > 0 && (absW <= inset * 2 || absH <= inset * 2)) return;
+      if (typeof tracePathFn === "function") {
+        if (inset > 0) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.scale((absW - inset * 2) / absW, (absH - inset * 2) / absH);
+          ctx.translate(-cx, -cy);
+          tracePathFn();
+          ctx.restore();
+        } else {
+          tracePathFn();
+        }
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(rx + inset, ry + inset, absW - inset * 2, absH - inset * 2);
+      }
+    };
+
+    ctx.save();
+    if (/shadow|formal|drop/.test(name)) {
+      ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+      ctx.shadowBlur = Math.max(3, w * 1.2);
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(2, w * 0.45);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = w;
+      strokeContour(0);
+      clearCanvasShadow(ctx);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, w * 0.25);
+      strokeContour(0);
+    } else if (/double|headline|ruled|classic/.test(name)) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      strokeContour(0);
+      const inset = Math.max(2, w * 1.3);
+      ctx.lineWidth = Math.max(1, w * 0.45);
+      strokeContour(inset);
+    } else {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      strokeContour(0);
+      const inset = Math.max(1.5, w * 0.8);
+      ctx.globalAlpha = baseAlpha * 0.45;
+      ctx.lineWidth = Math.max(1, w * 0.35);
+      strokeContour(inset);
+    }
+    ctx.globalAlpha = baseAlpha;
+    ctx.restore();
+    return true;
+  }
+
+  function strokeRectWithStyle(ctx, x, y, w, h, style, overrideWidth, overrideColor) {
+    const norm = normalizeStrokeStyle(style, overrideWidth, overrideColor);
+    if (norm.frame?.frameName) {
+      drawFrameBorder(ctx, x, y, w, h, norm.frame, norm.strokeColor, norm.strokeWidth);
+      return;
+    }
+    if (hasActiveSmartStroke(norm)) {
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      strokeCurrentPath(
+        ctx,
+        norm,
+        () => [[
+          { x, y },
+          { x: x + w, y },
+          { x: x + w, y: y + h },
+          { x, y: y + h },
+          { x, y },
+        ]],
+      );
+      return;
+    }
+    const hasDash = Boolean(resolveStrokeDash(norm));
+    applyStrokeStyle(ctx, norm);
+    ctx.strokeRect(x, y, w, h);
+    if (hasDash) clearStrokeDash(ctx);
   }
 
   /**
@@ -5947,12 +6485,18 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     applyCanvasShadow,
     clearCanvasShadow,
     drawBoxShadowUnderlay,
+    normalizeStrokeStyle,
     smartStrokeDashPattern,
+    patternedStrokeDashPattern,
     hasActiveSmartStroke,
     drawSmartStrokeBrush,
+    drawSmartStrokeFilledRegion,
+    drawFrameBorder,
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
+    strokeCurrentPath,
+    strokeRectWithStyle,
     mapGradientPoint,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
@@ -5971,7 +6515,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     withBoxFrame,
     applyCanvasShadow,
     clearCanvasShadow,
-    clearStrokeDash,
+    strokeCurrentPath,
     buildCanvasFillStyle,
   } = renderer.box;
 
@@ -7326,30 +7870,27 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           const bx2 = Math.max(bx1, grp.maxX - ox);
           const by1 = grp.minY + oy;
           const by2 = grp.maxY + oy;
-          ctx.strokeStyle = st.color || "#0f172a";
-          ctx.lineWidth = lw;
-          if (Array.isArray(st.dashPattern) && st.dashPattern.length > 0) {
-            ctx.setLineDash(st.dashPattern.map(Number));
-          } else {
-            ctx.setLineDash([]);
-          }
+          const polylines = [];
           ctx.beginPath();
           if (bMode === 1 || bMode === 3 || bMode === 4) {
             ctx.moveTo(bx1, by1);
             ctx.lineTo(bx2, by1);
+            polylines.push([{ x: bx1, y: by1 }, { x: bx2, y: by1 }]);
           }
           if (bMode === 2 || bMode === 3 || bMode === 4) {
             ctx.moveTo(bx1, by2);
             ctx.lineTo(bx2, by2);
+            polylines.push([{ x: bx1, y: by2 }, { x: bx2, y: by2 }]);
           }
           if (bMode === 4) {
             ctx.moveTo(bx1, by1);
             ctx.lineTo(bx1, by2);
             ctx.moveTo(bx2, by1);
             ctx.lineTo(bx2, by2);
+            polylines.push([{ x: bx1, y: by1 }, { x: bx1, y: by2 }]);
+            polylines.push([{ x: bx2, y: by1 }, { x: bx2, y: by2 }]);
           }
-          ctx.stroke();
-          clearStrokeDash(ctx);
+          strokeCurrentPath(ctx, st, () => polylines, lw, st.color || "#0f172a");
         }
       },
     );
@@ -7384,10 +7925,9 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     clearCanvasShadow,
     drawBoxShadowUnderlay,
     hasActiveSmartStroke,
-    drawSmartStrokeBrush,
-    resolveStrokeDash,
-    applyStrokeStyle,
-    clearStrokeDash,
+    drawSmartStrokeFilledRegion,
+    drawFrameBorder,
+    strokeCurrentPath,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
     drawBoxReflection,
@@ -7476,7 +8016,93 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     return out;
   }
 
-  function drawArrowHead(ctx, tipX, tipY, dirAngleRad, lineEnd, strokeColor, strokeWidth) {
+  function samplePathElementsPolylines(elements, mapPoint) {
+    if (!Array.isArray(elements) || elements.length === 0) return [];
+    const polylines = [];
+    let current = [];
+    let curPt = mapPoint({ x: 0, y: 0 });
+    const pushCurrent = () => {
+      if (current.length >= 2) polylines.push(current);
+      current = [];
+    };
+    for (const el of elements) {
+      const pts = el.points || [];
+      const t = Number(el.type);
+      if (t === 1 && pts[0]) {
+        pushCurrent();
+        curPt = mapPoint(pts[0]);
+        current = [curPt];
+      } else if (t === 2 && pts[0]) {
+        curPt = mapPoint(pts[0]);
+        if (current.length === 0) current = [curPt];
+        else current.push(curPt);
+      } else if (t === 3 && pts.length >= 2) {
+        const p0 = curPt;
+        const c = mapPoint(pts[0]);
+        const p1 = mapPoint(pts[1]);
+        if (current.length === 0) current = [p0];
+        for (let i = 1; i <= 12; i++) {
+          const u = i / 12;
+          const omu = 1 - u;
+          current.push({
+            x: omu * omu * p0.x + 2 * omu * u * c.x + u * u * p1.x,
+            y: omu * omu * p0.y + 2 * omu * u * c.y + u * u * p1.y,
+          });
+        }
+        curPt = p1;
+      } else if (t === 4 && pts.length >= 3) {
+        const p0 = curPt;
+        const p1 = mapPoint(pts[0]);
+        const p2 = mapPoint(pts[1]);
+        const p3 = mapPoint(pts[2]);
+        if (current.length === 0) current = [p0];
+        for (let i = 1; i <= 16; i++) {
+          const u = i / 16;
+          const omu = 1 - u;
+          current.push({
+            x: omu ** 3 * p0.x + 3 * omu ** 2 * u * p1.x + 3 * omu * u ** 2 * p2.x +
+              u ** 3 * p3.x,
+            y: omu ** 3 * p0.y + 3 * omu ** 2 * u * p1.y + 3 * omu * u ** 2 * p2.y +
+              u ** 3 * p3.y,
+          });
+        }
+        curPt = p3;
+      } else if (t === 5 && current.length > 0) {
+        current.push(current[0]);
+        curPt = current[0];
+        pushCurrent();
+      }
+    }
+    pushCurrent();
+    return polylines;
+  }
+
+  function sampleArrowHeadPolylines(geom) {
+    if (geom.hasPath) {
+      const { elements, scale, anchorX, tipY: pathTipY } = geom;
+      return samplePathElementsPolylines(elements, (pt) => ({
+        x: (Number(pt?.y || 0) - pathTipY) * scale,
+        y: (Number(pt?.x || 0) - anchorX) * scale,
+      }));
+    }
+    return [[
+      { x: 0, y: 0 },
+      { x: -geom.size, y: -geom.halfWidth },
+      { x: -geom.size, y: geom.halfWidth },
+      { x: 0, y: 0 },
+    ]];
+  }
+
+  function drawArrowHead(
+    ctx,
+    tipX,
+    tipY,
+    dirAngleRad,
+    lineEnd,
+    strokeColor,
+    strokeWidth,
+    style = null,
+  ) {
     const geom = resolveLineEndGeometry(lineEnd, strokeWidth);
     if (!geom) return;
     ctx.save();
@@ -7526,15 +8152,38 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       ctx.lineTo(-geom.size, geom.halfWidth);
       ctx.closePath();
     }
-    ctx.fillStyle = strokeColor || "#000000";
+    const color = strokeColor || "#000000";
     if (lineEnd.isFilled !== false) {
-      ctx.fill();
+      if (hasActiveSmartStroke(style)) {
+        drawSmartStrokeFilledRegion(ctx, sampleArrowHeadPolylines(geom), style, color);
+      } else {
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
     } else {
-      ctx.strokeStyle = strokeColor || "#000000";
-      ctx.lineWidth = Math.max(1.5, Number(strokeWidth) || 2);
-      ctx.lineJoin = lineEnd.lineJoin === 1 ? "round" : lineEnd.lineJoin === 2 ? "bevel" : "miter";
-      ctx.lineCap = "round";
-      ctx.stroke();
+      const effWidth = Math.max(1.5, Number(strokeWidth) || 2);
+      const effStyle = {
+        ...(style || {}),
+        strokeColor: color,
+        strokeWidth: effWidth,
+        strokeJoin: lineEnd.lineJoin === 1
+          ? "round"
+          : lineEnd.lineJoin === 2
+          ? "bevel"
+          : (style?.strokeJoin || "miter"),
+        strokeCap: style?.strokeCap || "round",
+      };
+      if (hasActiveSmartStroke(effStyle)) {
+        strokeCurrentPath(ctx, effStyle, () => sampleArrowHeadPolylines(geom), effWidth, color);
+      } else {
+        strokeCurrentPath(
+          ctx,
+          { ...effStyle, dashPattern: null, dashOffset: null },
+          null,
+          effWidth,
+          color,
+        );
+      }
     }
     ctx.restore();
   }
@@ -7846,39 +8495,49 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       },
       () => {
         applyCanvasShadow(ctx, style.shadow);
-        ctx.strokeStyle = strokeColor;
-        ctx.lineWidth = strokeWidth;
-        ctx.lineCap = style.strokeCap ||
-          (style.headLineEnd || style.tailLineEnd ? "butt" : "round");
-        ctx.lineJoin = style.strokeJoin || "round";
-        if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
-        const connDash = resolveStrokeDash(style);
-        if (connDash) {
-          ctx.setLineDash(connDash);
-          if (Number.isFinite(style.dashOffset) && style.dashOffset !== 0) {
-            ctx.lineDashOffset = Number(style.dashOffset);
-          }
-        }
+        const connStyle = {
+          ...style,
+          strokeCap: style.strokeCap ||
+            (style.headLineEnd || style.tailLineEnd ? "butt" : "round"),
+          strokeJoin: style.strokeJoin || "round",
+        };
         if (strokePts.length >= 2) {
           ctx.beginPath();
           ctx.moveTo(strokePts[0].x, strokePts[0].y);
           for (let i = 1; i < strokePts.length; i++) {
             ctx.lineTo(strokePts[i].x, strokePts[i].y);
           }
-          ctx.stroke();
+          strokeCurrentPath(ctx, connStyle, () => [strokePts], strokeWidth, strokeColor);
         }
-        clearStrokeDash(ctx);
         if (style.shadow) clearCanvasShadow(ctx);
 
         if (style.tailLineEnd) {
           const p0 = sampled[0];
           const angle = connectionEndTangentAngle(sampled, true);
-          drawArrowHead(ctx, p0.x, p0.y, angle, style.tailLineEnd, strokeColor, strokeWidth);
+          drawArrowHead(
+            ctx,
+            p0.x,
+            p0.y,
+            angle,
+            style.tailLineEnd,
+            strokeColor,
+            strokeWidth,
+            style,
+          );
         }
         if (style.headLineEnd) {
           const pEnd = sampled[sampled.length - 1];
           const angle = connectionEndTangentAngle(sampled, false);
-          drawArrowHead(ctx, pEnd.x, pEnd.y, angle, style.headLineEnd, strokeColor, strokeWidth);
+          drawArrowHead(
+            ctx,
+            pEnd.x,
+            pEnd.y,
+            angle,
+            style.headLineEnd,
+            strokeColor,
+            strokeWidth,
+            style,
+          );
         }
       },
     );
@@ -7908,62 +8567,10 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
       const natH = Number(pathInfo.naturalHeight) || 0;
       const sx = natW > 0 ? absW / natW : 1;
       const sy = natH > 0 ? absH / natH : 1;
-      const polylines = [];
-      let current = [];
-      let curPt = { x: rx, y: ry };
-      const pushCurrent = () => {
-        if (current.length >= 2) polylines.push(current);
-        current = [];
-      };
-      for (const el of pathInfo.elements) {
-        const pts = el.points || [];
-        const t = Number(el.type);
-        if (t === 1 && pts[0]) {
-          pushCurrent();
-          curPt = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
-          current = [curPt];
-        } else if (t === 2 && pts[0]) {
-          curPt = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
-          if (current.length === 0) current = [curPt];
-          else current.push(curPt);
-        } else if (t === 3 && pts.length >= 2) {
-          const p0 = curPt;
-          const c = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
-          const p1 = { x: rx + pts[1].x * sx, y: ry + pts[1].y * sy };
-          if (current.length === 0) current = [p0];
-          for (let i = 1; i <= 12; i++) {
-            const u = i / 12;
-            const omu = 1 - u;
-            current.push({
-              x: omu * omu * p0.x + 2 * omu * u * c.x + u * u * p1.x,
-              y: omu * omu * p0.y + 2 * omu * u * c.y + u * u * p1.y,
-            });
-          }
-          curPt = p1;
-        } else if (t === 4 && pts.length >= 3) {
-          const p0 = curPt;
-          const p1 = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
-          const p2 = { x: rx + pts[1].x * sx, y: ry + pts[1].y * sy };
-          const p3 = { x: rx + pts[2].x * sx, y: ry + pts[2].y * sy };
-          if (current.length === 0) current = [p0];
-          for (let i = 1; i <= 16; i++) {
-            const u = i / 16;
-            const omu = 1 - u;
-            current.push({
-              x: omu ** 3 * p0.x + 3 * omu ** 2 * u * p1.x + 3 * omu * u ** 2 * p2.x +
-                u ** 3 * p3.x,
-              y: omu ** 3 * p0.y + 3 * omu ** 2 * u * p1.y + 3 * omu * u ** 2 * p2.y +
-                u ** 3 * p3.y,
-            });
-          }
-          curPt = p3;
-        } else if (t === 5 && current.length > 0) {
-          current.push(current[0]);
-          curPt = current[0];
-          pushCurrent();
-        }
-      }
-      pushCurrent();
+      const polylines = samplePathElementsPolylines(pathInfo.elements, (pt) => ({
+        x: rx + pt.x * sx,
+        y: ry + pt.y * sy,
+      }));
       if (polylines.length > 0) return polylines;
     }
 
@@ -8288,41 +8895,19 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
             const tailTrim = rawTailTrim * trimScale;
             const headTrim = rawHeadTrim * trimScale;
 
-            ctx.strokeStyle = strokeColor;
-            ctx.lineWidth = strokeWidth;
-            ctx.lineCap = "butt";
-            const lineDash = resolveStrokeDash(style);
-            if (lineDash) {
-              ctx.setLineDash(lineDash);
-              if (Number.isFinite(style.dashOffset) && style.dashOffset !== 0) {
-                ctx.lineDashOffset = Number(style.dashOffset);
-              }
-            }
-            const smartActive = hasActiveSmartStroke(style);
             if (lineLen > tailTrim + headTrim) {
               const pStart = { x: x + ux * tailTrim, y: y + uy * tailTrim };
               const pEnd = { x: x + lineW - ux * headTrim, y: y + lineH - uy * headTrim };
               ctx.beginPath();
               ctx.moveTo(pStart.x, pStart.y);
               ctx.lineTo(pEnd.x, pEnd.y);
-              if (smartActive) {
-                const prevAlpha = Number.isFinite(Number(ctx.globalAlpha))
-                  ? Number(ctx.globalAlpha)
-                  : 1;
-                ctx.save();
-                ctx.globalAlpha = prevAlpha * 0.2;
-                ctx.stroke();
-                ctx.restore();
-                ctx.globalAlpha = prevAlpha;
-              } else {
-                ctx.stroke();
-              }
-              clearStrokeDash(ctx);
-              if (smartActive) {
-                drawSmartStrokeBrush(ctx, [[pStart, pEnd]], style, strokeColor);
-              }
-            } else {
-              clearStrokeDash(ctx);
+              strokeCurrentPath(
+                ctx,
+                { ...style, strokeCap: style.strokeCap || "butt" },
+                () => [[pStart, pEnd]],
+                strokeWidth,
+                strokeColor,
+              );
             }
 
             const forwardAngle = Math.atan2(lineH, lineW);
@@ -8335,6 +8920,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                 style.tailLineEnd,
                 strokeColor,
                 strokeWidth,
+                style,
               );
             }
             if (style.headLineEnd) {
@@ -8346,6 +8932,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                 style.headLineEnd,
                 strokeColor,
                 strokeWidth,
+                style,
               );
             }
           }
@@ -8374,28 +8961,26 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           drawBitmapWithTechnique(ctx, fillBitmap, style.fillImage, rx, ry, absW, absH);
           ctx.restore();
         }
-        if (strokeWidth > 0 && strokeColor) {
-          applyStrokeStyle(ctx, style, strokeWidth, strokeColor);
-          if (hasActiveSmartStroke(style)) {
-            const prevAlpha = Number.isFinite(Number(ctx.globalAlpha))
-              ? Number(ctx.globalAlpha)
-              : 1;
-            ctx.save();
-            ctx.globalAlpha = prevAlpha * 0.2;
-            ctx.stroke();
-            ctx.restore();
-            ctx.globalAlpha = prevAlpha;
-            clearStrokeDash(ctx);
-            drawSmartStrokeBrush(
-              ctx,
-              sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
-              style,
-              strokeColor,
-            );
-          } else {
-            ctx.stroke();
-            clearStrokeDash(ctx);
-          }
+        if (style.frame?.frameName) {
+          drawFrameBorder(
+            ctx,
+            rx,
+            ry,
+            absW,
+            absH,
+            style.frame,
+            strokeColor,
+            strokeWidth,
+            item.pathInfo ? () => traceShapePath(ctx, item.pathInfo, rx, ry, absW, absH) : null,
+          );
+        } else if (strokeWidth > 0 && strokeColor) {
+          strokeCurrentPath(
+            ctx,
+            style,
+            () => sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
+            strokeWidth,
+            strokeColor,
+          );
         }
         if (style.reflection && Number(style.reflection.opacity) > 0) {
           drawBoxReflection(ctx, style.reflection, rx, ry, absW, absH, () => {
@@ -8406,9 +8991,13 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               ctx.fill();
             }
             if (strokeWidth > 0 && strokeColor) {
-              ctx.strokeStyle = strokeColor;
-              ctx.lineWidth = strokeWidth;
-              ctx.stroke();
+              strokeCurrentPath(
+                ctx,
+                style,
+                () => sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
+                strokeWidth,
+                strokeColor,
+              );
             }
           });
         }
@@ -8424,6 +9013,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     drawConnectionItem,
     traceRoundedRectPath,
     traceShapePath,
+    sampleShapePolylines,
     applyMaskClip,
     drawShapeItem,
   };
@@ -8435,7 +9025,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 (() => {
   const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
   const renderer = root._renderer ?? (root._renderer = {});
-  const { withBoxFrame, buildCanvasFillStyle } = renderer.box;
+  const { withBoxFrame, buildCanvasFillStyle, strokeCurrentPath } = renderer.box;
   const {
     wrapStyledParagraph,
     resolveLineSpacingMetrics,
@@ -8623,19 +9213,17 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               for (const [side, x1, y1, x2, y2] of edges) {
                 const b = cellBorders[side];
                 if (!b || !(Number(b.width) > 0)) continue;
-                ctx.strokeStyle = b.color || "#334155";
-                ctx.lineWidth = Number(b.width);
-                if (Array.isArray(b.dashPattern) && b.dashPattern.length > 0) {
-                  ctx.setLineDash(b.dashPattern.map(Number));
-                } else {
-                  ctx.setLineDash([]);
-                }
                 ctx.beginPath();
                 ctx.moveTo(x1, y1);
                 ctx.lineTo(x2, y2);
-                ctx.stroke();
+                strokeCurrentPath(
+                  ctx,
+                  b,
+                  () => [[{ x: x1, y: y1 }, { x: x2, y: y2 }]],
+                  Number(b.width),
+                  b.color || "#334155",
+                );
               }
-              ctx.setLineDash([]);
             } else {
               ctx.strokeStyle = customSt?.borderColor || table.borderColor || "#334155";
               ctx.lineWidth = 1.5;
@@ -8772,7 +9360,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
 (() => {
   const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
   const renderer = root._renderer ?? (root._renderer = {});
-  const { withBoxFrame, buildCanvasFillStyle, resolveStrokeDash } = renderer.box;
+  const { withBoxFrame, buildCanvasFillStyle, strokeRectWithStyle } = renderer.box;
   const { SANS_FONT_STACK } = renderer.text;
 
   function drawChartItem(ctx, obj) {
@@ -8810,12 +9398,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
           }
         }
         if (chart.borderStroke && Number(chart.borderStroke.width) > 0) {
-          ctx.strokeStyle = chart.borderStroke.color || "#000000";
-          ctx.lineWidth = Number(chart.borderStroke.width);
-          const bDash = resolveStrokeDash(chart.borderStroke);
-          if (bDash) ctx.setLineDash(bDash);
-          ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
-          if (bDash) ctx.setLineDash([]);
+          strokeRectWithStyle(
+            ctx,
+            obj.x,
+            obj.y,
+            obj.width,
+            obj.height,
+            chart.borderStroke,
+            Number(chart.borderStroke.width),
+            chart.borderStroke.color || "#000000",
+          );
         }
 
         const showTitle = typeof chart.title === "string" && chart.title !== "" &&
@@ -8879,9 +9471,16 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
             }
           }
           if (chart.legendStroke && Number(chart.legendStroke.width) > 0) {
-            ctx.strokeStyle = chart.legendStroke.color || "#000000";
-            ctx.lineWidth = Number(chart.legendStroke.width);
-            ctx.strokeRect(lx, ly, legendW, boxH);
+            strokeRectWithStyle(
+              ctx,
+              lx,
+              ly,
+              legendW,
+              boxH,
+              chart.legendStroke,
+              Number(chart.legendStroke.width),
+              chart.legendStroke.color || "#000000",
+            );
           }
 
           ctx.font = `${Math.max(9, lineH - 4)}px ${SANS_FONT_STACK}`;
@@ -9150,8 +9749,9 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
     applyCanvasShadow,
     clearCanvasShadow,
     drawBoxShadowUnderlay,
-    applyStrokeStyle,
-    clearStrokeDash,
+    drawFrameBorder,
+    strokeCurrentPath,
+    strokeRectWithStyle,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
     drawBoxReflection,
@@ -9160,6 +9760,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
   const {
     drawConnectionItem,
     traceShapePath,
+    sampleShapePolylines,
     applyMaskClip,
     drawShapeItem,
   } = root._renderer.shape;
@@ -9432,8 +10033,7 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
               if (ms?.shadow) clearCanvasShadow(ctx);
             }
 
-            if (ms && Number(ms.strokeWidth) > 0 && ms.strokeColor) {
-              applyStrokeStyle(ctx, ms);
+            if (ms && ((Number(ms.strokeWidth) > 0 && ms.strokeColor) || ms.frame?.frameName)) {
               if (obj.maskPath || obj.maskRect) {
                 const mx = x + (obj.maskRect?.x || 0);
                 const my = y + (obj.maskRect?.y || 0);
@@ -9448,18 +10048,45 @@ globalThis.ManabaExtIworkParser=ManabaExtIworkParser;
                   ctx.rotate(toCanvasRadians(maskAngle));
                   ctx.translate(-mcx, -mcy);
                 }
-                if (obj.maskPath) {
-                  traceShapePath(ctx, obj.maskPath, mx, my, mw, mh);
+                const traceMaskPath = obj.maskPath
+                  ? () => traceShapePath(ctx, obj.maskPath, mx, my, mw, mh)
+                  : null;
+                if (ms.frame?.frameName) {
+                  drawFrameBorder(
+                    ctx,
+                    mx,
+                    my,
+                    mw,
+                    mh,
+                    ms.frame,
+                    ms.strokeColor,
+                    ms.strokeWidth,
+                    traceMaskPath,
+                  );
                 } else {
-                  ctx.beginPath();
-                  ctx.rect(mx, my, mw, mh);
+                  if (traceMaskPath) {
+                    traceMaskPath();
+                  } else {
+                    ctx.beginPath();
+                    ctx.rect(mx, my, mw, mh);
+                  }
+                  strokeCurrentPath(
+                    ctx,
+                    ms,
+                    () =>
+                      obj.maskPath ? sampleShapePolylines(obj.maskPath, mx, my, mw, mh) : [[
+                        { x: mx, y: my },
+                        { x: mx + mw, y: my },
+                        { x: mx + mw, y: my + mh },
+                        { x: mx, y: my + mh },
+                        { x: mx, y: my },
+                      ]],
+                  );
                 }
-                ctx.stroke();
                 ctx.restore();
               } else {
-                ctx.strokeRect(x, y, w, h);
+                strokeRectWithStyle(ctx, x, y, w, h, ms);
               }
-              clearStrokeDash(ctx);
             }
 
             if (ms?.reflection && Number(ms.reflection.opacity) > 0) {
