@@ -328,7 +328,12 @@
 
     async #loadFromListEdit() {
       try {
-        const html = await this.#fetchListEditHtml();
+        let html = await this.#fetchListEditHtml();
+        if (!html) {
+          // ページ読み込み直後はセッション未確立で空振りすることがあるため 1 回だけ再試行する
+          await new Promise((resolve) => globalThis.setTimeout(resolve, 400));
+          html = await this.#fetchListEditHtml();
+        }
         if (!html) {
           await this.#loadLegacyCache();
           return;
@@ -361,14 +366,17 @@
       try {
         const stored = await this.storageGet(this.storageKey);
         const list = stored?.[this.storageKey];
-        const items = Array.isArray(list) ? list : [];
+        const items = Array.isArray(list)
+          ? list.filter((item) => item && typeof item === "object")
+          : [];
         this.maskedAssignments = items;
         this.maskedAssignmentIds = new Set(
           items.map((item) => (item?.assignmentId ? String(item.assignmentId) : "")).filter(
             Boolean,
           ),
         );
-        this.totalKnownAssignments = 0;
+        // キャッシュが空のときはコース別総数を割り出せないため、件数ベースの判定に切り替える
+        this.totalKnownAssignments = items.length;
         this.knownCountsByCourse = new Map();
         for (const item of items) {
           if (item?.courseId) {
@@ -512,7 +520,10 @@
         const maskedCount = this.#maskedCountForCourse(course.courseId);
         const totalKnown = this.knownCountsByCourse.get(String(course.courseId)) || 0;
 
-        if (totalKnown > 0 && maskedCount >= totalKnown && maskedCount > 0) {
+        // 総数が分からない場合（キャッシュのみ）は、そのコースに非表示課題が
+        // 1 件でも含まれていれば赤マークを消す
+        const hideByCacheOnly = totalKnown === 0 && maskedCount > 0;
+        if (hideByCacheOnly || (totalKnown > 0 && maskedCount >= totalKnown && maskedCount > 0)) {
           img.dataset.manabaExtIgnoredAssignment = "true";
         } else if (img.dataset.manabaExtIgnoredAssignment === "true") {
           img.dataset.manabaExtIgnoredAssignment = "false";
