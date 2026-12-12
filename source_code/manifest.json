@@ -43,6 +43,7 @@
   "content_scripts": [
     {
       "matches": ["https://*.manaba.jp/*"],
+      "run_at": "document_start",
       "css": ["content/content.css"],
       "js": [
         "vendor/key2pdf.bundle.js",

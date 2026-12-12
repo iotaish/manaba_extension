@@ -314,6 +314,13 @@
   transition: opacity 0.2s ease;
 }
 
+/* FOUC 回避: document_start 時点で赤い未提出アイコンを先に隠す。
+   実際に非表示対象でないコースについては、取得後に JS が
+   data-manaba-ext-ignored-assignment="false" を付けて復元する。 */
+img[src*="coursedeadline-on.png"]:not([data-manaba-ext-ignored-assignment="false"]) {
+  display: none !important;
+}
+
 [data-manaba-ext-ignored-assignment="true"] {
   display: none !important;
 }
