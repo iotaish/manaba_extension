@@ -80,6 +80,20 @@
     }
 
     /**
+     * 未読ニュース（アナウンス）一括既読ボタン要素を生成する
+     * @param {string} [label]
+     * @param {string} [title]
+     * @returns {HTMLButtonElement}
+     */
+    createNewsReadButton(label, title) {
+      const btn = this.#cloneTemplate("template.manaba-ext-news-read-button-tpl");
+      btn.textContent = label || this.config.ui.newsBulkReadButtonLabel ||
+        "未読ニュースをすべて既読";
+      btn.title = title || this.config.ui.newsBulkReadButtonTitle || "";
+      return btn;
+    }
+
+    /**
      * トースト通知を表示する
      * @param {string} message
      * @param {"info" | "warning" | "error"} [tone="info"]

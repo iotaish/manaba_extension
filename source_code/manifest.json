@@ -63,6 +63,7 @@
         "content/preview_manager.js",
         "content/notice_hider.js",
         "content/thread_reader.js",
+        "content/news_reader.js",
         "content/key_downloader.js",
         "content.js"
       ]
