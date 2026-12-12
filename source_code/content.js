@@ -12,6 +12,7 @@
       this.ui = null;
       this.renamer = null;
       this.previewManager = null;
+      this.noticeHider = null;
       this.keyDownloader = null;
     }
 
@@ -21,6 +22,19 @@
 
       this.ui = new root.UiManager(this.config);
       await this.ui.init();
+
+      this.noticeHider = root.ManabaNoticeHider
+        ? new root.ManabaNoticeHider(this.config, { uiManager: this.ui })
+        : null;
+      if (this.noticeHider) {
+        // document_start でも先行してキャッシュ読込・listedit 取得を開始する
+        void this.noticeHider.init(settings).catch((err) => {
+          console.error("[manaba-ext] Notice hider initialization failed:", err);
+        });
+      }
+
+      // DOM 操作と MutationObserver 登録は document.body 構築後に行う
+      await this.#waitForDomReady();
 
       this.renamer = new root.ManabaFileRenamer(this.config, this.ui);
       await this.renamer.init(settings);
@@ -43,6 +57,7 @@
           const updated = { ...this.config.defaults, ...changes[key].newValue };
           this.renamer?.updateSettings(updated);
           this.previewManager?.updateSettings(updated);
+          this.noticeHider?.updateSettings(updated);
           this.keyDownloader?.updateSettings(updated);
         }
       });
@@ -51,6 +66,16 @@
         if (message?.type === "KEY_CONVERT_STATUS") {
           this.#handleBackgroundKeyStatus(message);
         }
+      });
+    }
+
+    #waitForDomReady() {
+      const doc = globalThis.document;
+      if (!doc || doc.readyState !== "loading") {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        doc.addEventListener("DOMContentLoaded", () => resolve(), { once: true });
       });
     }
 

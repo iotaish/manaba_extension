@@ -64,6 +64,7 @@
       const multiPreviewInput = form.elements.namedItem("multiPreviewEnabled");
       const previewOpenMode = settings.previewOpenMode === "popup" ? "popup" : "tab";
       const pdfPreviewInput = form.elements.namedItem("pdfPreviewEnabled");
+      const noticeHideInput = form.elements.namedItem("noticeHideEnabled");
       const endpointInput = form.elements.namedItem("converterEndpointUrl");
 
       if (renameInput) renameInput.checked = Boolean(settings.renameFeatureEnabled);
@@ -74,6 +75,9 @@
       }
       if (pdfPreviewInput) {
         pdfPreviewInput.checked = Boolean(settings.pdfPreviewEnabled ?? true);
+      }
+      if (noticeHideInput) {
+        noticeHideInput.checked = Boolean(settings.noticeHideEnabled ?? true);
       }
       const previewModeInputs = form.querySelectorAll?.('input[name="previewOpenMode"]') || [];
       for (const input of previewModeInputs) {
@@ -91,6 +95,7 @@
         multiPreviewEnabled: Boolean(form.elements.namedItem("multiPreviewEnabled")?.checked),
         previewOpenMode: checkedMode?.value === "popup" ? "popup" : "tab",
         pdfPreviewEnabled: Boolean(form.elements.namedItem("pdfPreviewEnabled")?.checked),
+        noticeHideEnabled: Boolean(form.elements.namedItem("noticeHideEnabled")?.checked),
       });
       this.showStatus(this.config.popup.savedStatus, "info");
     }
