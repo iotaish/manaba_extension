@@ -12,7 +12,7 @@
 
 ## Issue での問い合わせ
 
-ドキュメントで解決しない場合は、[GitHub Issues](https://github.com/iotaish/manaba_extension/issues/new/choose) から適切なテンプレートを選択して起票してください。
+ドキュメントで解決しない場合は、[GitHub Issues](https://github.com/iotaish/manaba-extension/issues/new/choose) から適切なテンプレートを選択して起票してください。
 
 - **バグ報告**: 拡張機能が動作しない、変換に失敗する、表示が崩れるなどの不具合
 - **機能要望**: 新機能の提案や既存機能の改善案

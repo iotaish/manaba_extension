@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: セキュリティ脆弱性の報告 (Security Advisory)
-    url: https://github.com/iotaish/manaba_extension/security/advisories/new
+    url: https://github.com/iotaish/manaba-extension/security/advisories/new
     about: セキュリティ上の脆弱性は公開 Issue ではなく非公開レポートから報告してください。
   - name: ドキュメント・FAQ (README)
-    url: https://github.com/iotaish/manaba_extension#readme
+    url: https://github.com/iotaish/manaba-extension#readme
     about: 使い方・インストール方法・よくある設定についてはこちらをご確認ください。

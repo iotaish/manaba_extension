@@ -22,7 +22,7 @@ Deno.test("buildChromiumManifest: Chrome/Edge MV3 向けに service_worker 構�
   assert.equal("browser_specific_settings" in chromiumManifest, false);
   assert.equal(
     firefoxManifest.browser_specific_settings.gecko.update_url,
-    "https://raw.githubusercontent.com/iotaish/manaba_extension/main/updates.json",
+    "https://raw.githubusercontent.com/iotaish/manaba-extension/main/updates.json",
   );
   assert.equal("scripts" in chromiumManifest.background, false);
   assert.equal(chromiumManifest.background.service_worker, "background_sw.js");
@@ -42,7 +42,7 @@ Deno.test("manifest.json: gecko.update_url がリポジトリ直下の updates.j
   assert.equal(typeof updateUrl, "string");
   const parsed = new URL(updateUrl);
   assert.equal(parsed.hostname, "raw.githubusercontent.com");
-  assert.equal(parsed.pathname, "/iotaish/manaba_extension/main/updates.json");
+  assert.equal(parsed.pathname, "/iotaish/manaba-extension/main/updates.json");
 });
 
 Deno.test("updates.json: addon ID と manifest.version に対応する .xpi リリース URL エントリを含む", async () => {

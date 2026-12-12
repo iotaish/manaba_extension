@@ -29,7 +29,7 @@ Last updated: 2026-11-30
 
 ### 6. お問い合わせ
 本拡張機能に関するお問い合わせは、GitHub リポジトリの Issue までお願いいたします。
-https://github.com/iotaish/manaba_extension/issues
+https://github.com/iotaish/manaba-extension/issues
 
 ---
 
@@ -54,4 +54,4 @@ The "Converter Endpoint URL" setting is **empty (disabled) by default**. Only if
 
 ### 5. Contact
 For questions or privacy inquiries, please open an issue at:
-https://github.com/iotaish/manaba_extension/issues
+https://github.com/iotaish/manaba-extension/issues

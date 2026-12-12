@@ -15,8 +15,8 @@ deno task package  # sh scripts/package.sh を実行
 
 | ストア | アップロードするファイル | 備考 |
 | --- | --- | --- |
-| **Firefox Add-ons (AMO)** | `dist/manaba_extension_firefox_vX_Y_Z.zip` | `"background.scripts"` + `browser_specific_settings.gecko` 構成 |
-| **Firefox 審査用ソースコード** | `dist/manaba_extension_source_vX_Y_Z.zip` | AMO の「ソースコード提出」欄へ添付（`key2pdf.bundle.js` の再現用） |
+| **Firefox Add-ons (AMO)** | `dist/manaba-extension_firefox_vX_Y_Z.zip` | `"background.scripts"` + `browser_specific_settings.gecko` 構成 |
+| **Firefox 審査用ソースコード** | `dist/manaba-extension_source_vX_Y_Z.zip` | AMO の「ソースコード提出」欄へ添付（`key2pdf.bundle.js` の再現用） |
 | **Chrome Web Store** | `dist/vX_Y_Z.zip` | `"background.service_worker": "background_sw.js"` 構成（`gecko` 削除済み・GitHub Release 添付） |
 | **Microsoft Edge Add-ons** | `dist/vX_Y_Z.zip` | Chrome 版と同一パッケージを使用可能（GitHub Release 添付） |
 | **Firefox 個人配布（unlisted 署名済み）** | `dist/vX_Y_Z.xpi` | `deno task sign:xpi` で生成、`--upload` で GitHub Release へ添付（7節参照） |
@@ -51,9 +51,9 @@ deno task package  # sh scripts/package.sh を実行
   - manaba 標準の「表示」ボタンで複数資料を同時に別ウィンドウで並べて閲覧できるよう補完します。
   ```
 - **プライバシーポリシー URL**:
-  `https://github.com/iotaish/manaba_extension/blob/main/PRIVACY.md`
+  `https://github.com/iotaish/manaba-extension/blob/main/PRIVACY.md`
 - **サポート / ホームページ URL**:
-  `https://github.com/iotaish/manaba_extension`
+  `https://github.com/iotaish/manaba-extension`
 
 ---
 
@@ -94,9 +94,9 @@ Enhance usability on manaba (*.manaba.jp) by enabling safe file renaming for ass
 
 ## 4. Mozilla Firefox Add-ons (AMO) 審査用入力内容
 
-1. **アップロードファイル**: `dist/manaba_extension_firefox_vX_Y_Z.zip`
+1. **アップロードファイル**: `dist/manaba-extension_firefox_vX_Y_Z.zip`
 2. **ソースコード提出（Source Code Submission）**:
-   - 「Does your add-on contain minified, concatenated, or otherwise machine-generated code?」→ **Yes** を選択し、`dist/manaba_extension_source_vX_Y_Z.zip` をアップロードします。
+   - 「Does your add-on contain minified, concatenated, or otherwise machine-generated code?」→ **Yes** を選択し、`dist/manaba-extension_source_vX_Y_Z.zip` をアップロードします。
    - **Notes for Reviewers**:
      ```text
      This extension includes `source_code/vendor/key2pdf.bundle.js`, which is built from the unminified source in `vendor/key2pdf/` (included in the uploaded source archive).
