@@ -23,6 +23,19 @@
       this.ui = new root.UiManager(this.config);
       await this.ui.init();
 
+      this.noticeHider = root.ManabaNoticeHider
+        ? new root.ManabaNoticeHider(this.config, { uiManager: this.ui })
+        : null;
+      if (this.noticeHider) {
+        // document_start でも先行してキャッシュ読込・listedit 取得を開始する
+        void this.noticeHider.init(settings).catch((err) => {
+          console.error("[manaba-ext] Notice hider initialization failed:", err);
+        });
+      }
+
+      // DOM 操作と MutationObserver 登録は document.body 構築後に行う
+      await this.#waitForDomReady();
+
       this.renamer = new root.ManabaFileRenamer(this.config, this.ui);
       await this.renamer.init(settings);
 
@@ -30,17 +43,6 @@
         ? new root.ManabaPreviewManager(this.config, { uiManager: this.ui })
         : null;
       this.previewManager?.init(settings);
-
-      this.noticeHider = root.ManabaNoticeHider
-        ? new root.ManabaNoticeHider(this.config, { uiManager: this.ui })
-        : null;
-      if (this.noticeHider) {
-        // listedit 取得を待たずに先行初期化する（Firefox でポップアップを
-        // 開くまで反映されない問題の回避。初期化はキャッシュ適用→取得→再適用）
-        void this.noticeHider.init(settings).catch((err) => {
-          console.error("[manaba-ext] Notice hider initialization failed:", err);
-        });
-      }
 
       this.keyDownloader = new root.ManabaKeyDownloader(this.config, this.ui, {
         previewManager: this.previewManager,
@@ -64,6 +66,16 @@
         if (message?.type === "KEY_CONVERT_STATUS") {
           this.#handleBackgroundKeyStatus(message);
         }
+      });
+    }
+
+    #waitForDomReady() {
+      const doc = globalThis.document;
+      if (!doc || doc.readyState !== "loading") {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        doc.addEventListener("DOMContentLoaded", () => resolve(), { once: true });
       });
     }
 

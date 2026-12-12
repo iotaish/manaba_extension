@@ -169,11 +169,19 @@ Deno.test("ManabaNoticeHider: 標準設定で非表示にしたコースはホ�
   badgeHost.querySelectorAll = (sel) =>
     sel.includes("a[href]") ? [makeAnchor("course_1674060_survey", "アンケート")] : [];
 
+  // 同じコースの別種別（レポート）のバッジは差し引かれない
+  const reportBadge = makeEl({ tagName: "SPAN", textContent: "2" });
+  reportBadge.dataset = {};
+  reportBadge.closest = (sel) => (sel === "li" ? reportHost : null);
+  const reportHost = makeEl({ tagName: "LI" });
+  reportHost.querySelectorAll = (sel) =>
+    sel.includes("a[href]") ? [makeAnchor("course_1674060_report", "レポート")] : [];
+
   const mockDoc = {
     body: null,
     querySelectorAll: (sel) => {
       if (sel === "img") return [deadlineImg];
-      if (sel === "span.my-unreadcount") return [badge];
+      if (sel === "span.my-unreadcount") return [badge, reportBadge];
       return [];
     },
     querySelector: () => null,
@@ -197,9 +205,12 @@ Deno.test("ManabaNoticeHider: 標準設定で非表示にしたコースはホ�
 
   // データ通信は未提出 1 件がすべて非表示にチェック済みのため赤マークが消える
   assert.equal(deadlineImg.dataset.manabaExtIgnoredAssignment, "true");
-  // バッジは 1 - 1 = 0 で非表示になる
+  // アンケートバッジは 1 - 1 = 0 で非表示になる
   assert.equal(badge.dataset.manabaExtIgnoredAssignment, "true");
   assert.equal(badge.dataset.manabaExtOriginalCount, "1");
+  // 別種別（レポート）のバッジは減算されない
+  assert.equal(reportBadge.textContent, "2");
+  assert.equal(reportBadge.dataset.manabaExtIgnoredAssignment, undefined);
 
   // OFF にすると元に戻る
   hider.updateSettings({ noticeHideEnabled: false });
@@ -218,4 +229,80 @@ Deno.test("ManabaNoticeHider.parseAssignmentsFromHtml: listedit HTML から課�
   const onlyCourse = ManabaNoticeHider.parseAssignmentsFromHtml(LISTEDIT_HTML, "1674060");
   assert.equal(onlyCourse.length, 1);
   assert.equal(onlyCourse[0].assignmentId, "1872371");
+});
+
+Deno.test("ManabaNoticeHider: document_start 時に DOMContentLoaded 後に通知反映と無効時復元を行う", async () => {
+  const config = await loadConfig();
+
+  const courseLink = makeAnchor("course_1857339", "プログラミング言語補習");
+  const cell = makeEl({ tagName: "TD" });
+  cell.querySelectorAll = (sel) => (sel === "a[href]" ? [courseLink] : []);
+
+  const deadlineImg = makeEl({ tagName: "IMG" });
+  deadlineImg.src = "https://cit.manaba.jp/icon-coursedeadline-on.png";
+  deadlineImg.getAttribute = (name) => name === "src" ? "/icon-coursedeadline-on.png" : null;
+  deadlineImg.parentElement = cell;
+  deadlineImg.closest = (sel) => (sel === "td" ? cell : null);
+  deadlineImg.dataset = {};
+
+  const listeners = new Map();
+  let domReady = false;
+  const mockDoc = {
+    readyState: "loading",
+    body: null,
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    querySelectorAll: (sel) => (domReady && sel === "img" ? [deadlineImg] : []),
+    querySelector: () => null,
+  };
+
+  const hider = new ManabaNoticeHider(config, {
+    documentRef: mockDoc,
+    locationRef: { href: "https://cit.manaba.jp/ct/home" },
+    fetchImpl: () =>
+      Promise.resolve({
+        ok: true,
+        text: () => Promise.resolve(LISTEDIT_HTML),
+      }),
+    storageGet: (key) => Promise.resolve({ [key]: [] }),
+    storageSet: () => Promise.resolve(),
+  });
+
+  await hider.init({ noticeHideEnabled: true });
+  // init 時点では DOM が未構築のためまだ属性が付いていない
+  assert.equal(deadlineImg.dataset.manabaExtIgnoredAssignment, undefined);
+
+  // DOMContentLoaded 発火で対象外コースの赤マークが復元される
+  domReady = true;
+  mockDoc.readyState = "interactive";
+  listeners.get("DOMContentLoaded")?.();
+  assert.equal(deadlineImg.dataset.manabaExtIgnoredAssignment, "false");
+
+  // noticeHideEnabled: false で初期化しても DOMContentLoaded 後に FOUC 非表示を解除する
+  const disabledImg = makeEl({ tagName: "IMG" });
+  disabledImg.src = "https://cit.manaba.jp/icon-coursedeadline-on.png";
+  disabledImg.dataset = {};
+  const disabledListeners = new Map();
+  let disabledDomReady = false;
+  const disabledDoc = {
+    readyState: "loading",
+    body: null,
+    addEventListener(type, fn) {
+      disabledListeners.set(type, fn);
+    },
+    querySelectorAll: (sel) => (disabledDomReady && sel === "img" ? [disabledImg] : []),
+    querySelector: () => null,
+  };
+  const disabledHider = new ManabaNoticeHider(config, {
+    documentRef: disabledDoc,
+    locationRef: { href: "https://cit.manaba.jp/ct/home" },
+    storageGet: (key) => Promise.resolve({ [key]: [] }),
+    storageSet: () => Promise.resolve(),
+  });
+  await disabledHider.init({ noticeHideEnabled: false });
+  disabledDomReady = true;
+  disabledDoc.readyState = "interactive";
+  disabledListeners.get("DOMContentLoaded")?.();
+  assert.equal(disabledImg.dataset.manabaExtIgnoredAssignment, "false");
 });

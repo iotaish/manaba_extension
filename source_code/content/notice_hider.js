@@ -5,7 +5,7 @@
 
   const COURSE_LINK_RE = /^course_\d+$/;
   const ASSIGNMENT_LINK_RE = /^course_\d+_(?:query|survey|report|project|drill)_\d+$/;
-  const ASSIGNMENT_TYPE_LINK_RE = /^course_\d+_(?:query|survey|report|project)$/;
+  const ASSIGNMENT_TYPE_LINK_RE = /^course_\d+_(?:query|survey|report|project|drill)$/;
   const HOME_DEADLINE_ON_SRC_RE = /coursedeadline-on\.png$/i;
 
   function normalizeText(value) {
@@ -296,6 +296,8 @@
       this.totalKnownAssignments = 0;
       this.observer = null;
       this.scanTimer = null;
+      this.domReadyBound = false;
+      this.pageshowBound = false;
     }
 
     get storageKey() {
@@ -304,13 +306,19 @@
 
     async init(settings = {}) {
       this.enabled = Boolean(settings.noticeHideEnabled ?? true);
-      if (!this.enabled) return;
+      this.#bindLifecycleListeners();
+      if (!this.enabled) {
+        // content.css の FOUC 回避用非表示を必ず解除する
+        this.#unapplyAll();
+        return;
+      }
       // FOUC 回避: キャッシュがあれば即座に適用し、取得完了後に再適用する
       await this.#loadLegacyCache();
       this.apply();
       this.#startObserver();
       await this.#loadFromListEdit();
       this.apply();
+      this.#startObserver();
     }
 
     updateSettings(settings = {}) {
@@ -320,8 +328,45 @@
         this.#stopObserver();
         this.#unapplyAll();
       } else if (!prevEnabled) {
-        void this.#loadFromListEdit().then(() => this.apply());
-        this.#startObserver();
+        this.#bindLifecycleListeners();
+        void this.#loadFromListEdit().then(() => {
+          if (this.enabled) {
+            this.apply();
+            this.#startObserver();
+          }
+        });
+      }
+    }
+
+    #bindLifecycleListeners() {
+      if (
+        !this.domReadyBound &&
+        this.doc?.readyState === "loading" &&
+        typeof this.doc.addEventListener === "function"
+      ) {
+        this.domReadyBound = true;
+        this.doc.addEventListener(
+          "DOMContentLoaded",
+          () => {
+            if (this.enabled) {
+              this.apply();
+              this.#startObserver();
+            } else {
+              this.#unapplyAll();
+            }
+          },
+          { once: true },
+        );
+      }
+      if (!this.pageshowBound && typeof globalThis.addEventListener === "function") {
+        this.pageshowBound = true;
+        globalThis.addEventListener("pageshow", (event) => {
+          if (event?.persisted && this.enabled) {
+            void this.#loadFromListEdit().then(() => {
+              if (this.enabled) this.apply();
+            });
+          }
+        });
       }
     }
 
@@ -404,7 +449,17 @@
     }
 
     async #fetchListEditHtml() {
-      const url = "https://cit.manaba.jp/ct/home_library_query_listedit";
+      let url = "https://cit.manaba.jp/ct/home_library_query_listedit";
+      try {
+        if (this.loc?.href && /^https?:/i.test(this.loc.href)) {
+          url = new URL("/ct/home_library_query_listedit", this.loc.href).href;
+        }
+      } catch {
+        // fallback to default
+      }
+      const isValidListEditHtml = (html) =>
+        typeof html === "string" &&
+        (html.includes("maskoid") || html.includes("home_library_query"));
       // Firefox コンテンツスクリプトの fetch は空振りすることがあるため、
       // 直接取得が空の場合は background 経由にフォールバックする
       if (typeof this.fetchImpl === "function") {
@@ -412,7 +467,7 @@
           const response = await this.fetchImpl(url, { credentials: "include" });
           if (response?.ok && typeof response.text === "function") {
             const html = await response.text();
-            if (html && html.includes("maskoid")) return html;
+            if (isValidListEditHtml(html)) return html;
           }
         } catch {
           // background フォールバックへ
@@ -423,7 +478,7 @@
           type: "FETCH_MANABA_HTML",
           url,
         });
-        if (bgRes?.ok && typeof bgRes.html === "string" && bgRes.html.includes("maskoid")) {
+        if (bgRes?.ok && isValidListEditHtml(bgRes.html)) {
           return bgRes.html;
         }
       } catch {
@@ -432,11 +487,13 @@
       return "";
     }
 
-    #maskedCountForCourse(courseId) {
+    #maskedCountForCourse(courseId, typeSegment = "") {
       if (!courseId) return 0;
       let count = 0;
       for (const item of this.maskedAssignments) {
-        if (item?.courseId && String(item.courseId) === String(courseId)) count++;
+        if (!item?.courseId || String(item.courseId) !== String(courseId)) continue;
+        if (typeSegment && item.typeSegment !== typeSegment) continue;
+        count++;
       }
       return count;
     }
@@ -565,7 +622,19 @@
 
       const badges = this.doc.querySelectorAll?.("span.my-unreadcount") || [];
       for (const badge of badges) {
-        this.#adjustCountBadge(badge, this.#maskedCountForCourse(courseId));
+        const container = badge.closest?.("li") || badge.closest?.("a[href]") ||
+          badge.parentElement;
+        if (!container || typeof container.querySelectorAll !== "function") continue;
+
+        const anchors = container.tagName === "A"
+          ? [container]
+          : [...container.querySelectorAll("a[href]")];
+        const typeSegment = anchors
+          .map((a) => pathnameSegment(a.getAttribute?.("href") || a.href || ""))
+          .find((seg) => ASSIGNMENT_TYPE_LINK_RE.test(seg));
+        if (!typeSegment) continue;
+
+        this.#adjustCountBadge(badge, this.#maskedCountForCourse(courseId, typeSegment));
       }
     }
 
@@ -588,7 +657,18 @@
     }
 
     #adjustCountBadge(badge, subtract) {
-      if (!badge || subtract <= 0) return;
+      if (!badge) return;
+      if (subtract <= 0) {
+        const original = badge.dataset.manabaExtOriginalCount;
+        if (original != null && original !== "") {
+          badge.textContent = original;
+          delete badge.dataset.manabaExtOriginalCount;
+        }
+        if (badge.dataset.manabaExtIgnoredAssignment === "true") {
+          badge.dataset.manabaExtIgnoredAssignment = "false";
+        }
+        return;
+      }
 
       const originalText = badge.dataset.manabaExtOriginalCount != null
         ? badge.dataset.manabaExtOriginalCount
