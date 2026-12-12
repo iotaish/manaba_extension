@@ -53,7 +53,7 @@ npx --yes web-ext sign \
   --api-secret="$AMO_JWT_SECRET" \
   --ignore-files="background_sw.js" "*.DS_Store" "*__MACOSX*" "*.git*" \
   --timeout=300000 \
-  --approval-timeout=300000
+  --approval-timeout=1800000
 
 GENERATED_XPI=$(find "$TMP_SIGN_DIR" -name "*.xpi" | head -n 1)
 if [ -z "$GENERATED_XPI" ]; then
