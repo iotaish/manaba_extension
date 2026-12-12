@@ -305,9 +305,12 @@
     async init(settings = {}) {
       this.enabled = Boolean(settings.noticeHideEnabled ?? true);
       if (!this.enabled) return;
-      await this.#loadFromListEdit();
+      // FOUC 回避: キャッシュがあれば即座に適用し、取得完了後に再適用する
+      await this.#loadLegacyCache();
       this.apply();
       this.#startObserver();
+      await this.#loadFromListEdit();
+      this.apply();
     }
 
     updateSettings(settings = {}) {
@@ -401,13 +404,32 @@
     }
 
     async #fetchListEditHtml() {
-      if (typeof this.fetchImpl !== "function") return "";
-      const response = await this.fetchImpl(
-        "https://cit.manaba.jp/ct/home_library_query_listedit",
-        { credentials: "include" },
-      );
-      if (!response?.ok || typeof response.text !== "function") return "";
-      return await response.text();
+      const url = "https://cit.manaba.jp/ct/home_library_query_listedit";
+      // Firefox コンテンツスクリプトの fetch は空振りすることがあるため、
+      // 直接取得が空の場合は background 経由にフォールバックする
+      if (typeof this.fetchImpl === "function") {
+        try {
+          const response = await this.fetchImpl(url, { credentials: "include" });
+          if (response?.ok && typeof response.text === "function") {
+            const html = await response.text();
+            if (html && html.includes("maskoid")) return html;
+          }
+        } catch {
+          // background フォールバックへ
+        }
+      }
+      try {
+        const bgRes = await root.BrowserApi.sendMessage({
+          type: "FETCH_MANABA_HTML",
+          url,
+        });
+        if (bgRes?.ok && typeof bgRes.html === "string" && bgRes.html.includes("maskoid")) {
+          return bgRes.html;
+        }
+      } catch {
+        // 取得失敗時はキャッシュで代替する
+      }
+      return "";
     }
 
     #maskedCountForCourse(courseId) {
@@ -437,7 +459,9 @@
 
     #unapplyAll() {
       this.doc?.querySelectorAll?.("img").forEach((img) => {
-        if (img.dataset.manabaExtIgnoredAssignment === "true") {
+        if (HOME_DEADLINE_ON_SRC_RE.test(img.src || img.getAttribute?.("src") || "")) {
+          img.dataset.manabaExtIgnoredAssignment = "false";
+        } else if (img.dataset.manabaExtIgnoredAssignment === "true") {
           img.dataset.manabaExtIgnoredAssignment = "false";
         }
       });
@@ -525,8 +549,12 @@
         const hideByCacheOnly = totalKnown === 0 && maskedCount > 0;
         if (hideByCacheOnly || (totalKnown > 0 && maskedCount >= totalKnown && maskedCount > 0)) {
           img.dataset.manabaExtIgnoredAssignment = "true";
-        } else if (img.dataset.manabaExtIgnoredAssignment === "true") {
+        } else {
+          // FOUC 回避の早期非表示（content.css）を、対象外コースについては復元する
           img.dataset.manabaExtIgnoredAssignment = "false";
+          if (typeof img.style?.removeProperty === "function") {
+            img.style.removeProperty("display");
+          }
         }
       }
     }

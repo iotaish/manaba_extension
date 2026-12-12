@@ -121,6 +121,19 @@
           }
           return { ok: true };
         }
+        case "FETCH_MANABA_HTML": {
+          const url = String(message.url || "");
+          if (!url) return { ok: false, reason: "missing_url" };
+          const response = await fetch(url, { credentials: "include" });
+          if (!response.ok) {
+            return { ok: false, reason: `bg_http_${response.status}` };
+          }
+          const html = await response.text();
+          if (!html) {
+            return { ok: false, reason: "bg_empty_response" };
+          }
+          return { ok: true, html };
+        }
         case "FETCH_KEY_BYTES": {
           const url = String(message.url || "");
           if (!url) return { ok: false, reason: "missing_url" };

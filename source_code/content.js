@@ -35,7 +35,11 @@
         ? new root.ManabaNoticeHider(this.config, { uiManager: this.ui })
         : null;
       if (this.noticeHider) {
-        await this.noticeHider.init(settings);
+        // listedit 取得を待たずに先行初期化する（Firefox でポップアップを
+        // 開くまで反映されない問題の回避。初期化はキャッシュ適用→取得→再適用）
+        void this.noticeHider.init(settings).catch((err) => {
+          console.error("[manaba-ext] Notice hider initialization failed:", err);
+        });
       }
 
       this.keyDownloader = new root.ManabaKeyDownloader(this.config, this.ui, {
