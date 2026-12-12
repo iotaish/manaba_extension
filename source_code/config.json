@@ -8,6 +8,7 @@
     "pdfPreviewEnabled": true,
     "noticeHideEnabled": true,
     "threadBulkReadEnabled": true,
+    "newsBulkReadEnabled": true,
     "converterEndpointUrl": ""
   },
   "deadlineGuard": {
@@ -125,7 +126,17 @@
     "threadBulkReadConfirmHome": "未読スレッドがある {courseCount} コースの未読スレッドをすべて既読にしますか？",
     "threadBulkReadDoneNotice": "{count} 件のスレッドを既読にしました。",
     "threadBulkReadNoneNotice": "未読スレッドはありませんでした。",
-    "threadBulkReadErrorNotice": "一部のスレッドを既読にできませんでした（{succeeded}/{total} 件完了）。"
+    "threadBulkReadErrorNotice": "一部のスレッドを既読にできませんでした（{succeeded}/{total} 件完了）。",
+    "newsBulkReadButtonLabel": "未読ニュースをすべて既読",
+    "newsBulkReadButtonShortLabel": "すべて既読",
+    "newsBulkReadButtonTitle": "このコースの未読ニュースを巡回して既読にします",
+    "newsBulkReadHomeTitle": "未読ニュースアイコンのある全コースのニュースを巡回して既読にします",
+    "newsBulkReadLoadingLabel": "既読化中…",
+    "newsBulkReadConfirmCourse": "このコースの未読ニュース（{count} 件以上）をすべて既読にしますか？",
+    "newsBulkReadConfirmHome": "未読ニュースがある {courseCount} コースの未読ニュースをすべて既読にしますか？",
+    "newsBulkReadDoneNotice": "{count} 件のニュースを既読にしました。",
+    "newsBulkReadNoneNotice": "未読ニュースはありませんでした。",
+    "newsBulkReadErrorNotice": "一部のニュースを既読にできませんでした（{succeeded}/{total} 件完了）。"
   },
   "popup": {
     "title": "manaba Extension 設定",
