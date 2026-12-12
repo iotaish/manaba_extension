@@ -13,6 +13,7 @@
       this.renamer = null;
       this.previewManager = null;
       this.noticeHider = null;
+      this.threadReader = null;
       this.keyDownloader = null;
     }
 
@@ -44,6 +45,11 @@
         : null;
       this.previewManager?.init(settings);
 
+      this.threadReader = root.ManabaThreadReader
+        ? new root.ManabaThreadReader(this.config, this.ui)
+        : null;
+      this.threadReader?.init(settings);
+
       this.keyDownloader = new root.ManabaKeyDownloader(this.config, this.ui, {
         previewManager: this.previewManager,
       });
@@ -58,6 +64,7 @@
           this.renamer?.updateSettings(updated);
           this.previewManager?.updateSettings(updated);
           this.noticeHider?.updateSettings(updated);
+          this.threadReader?.updateSettings(updated);
           this.keyDownloader?.updateSettings(updated);
         }
       });

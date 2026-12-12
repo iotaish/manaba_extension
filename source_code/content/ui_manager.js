@@ -66,6 +66,20 @@
     }
 
     /**
+     * 未読スレッド一括既読ボタン要素を生成する
+     * @param {string} [label]
+     * @param {string} [title]
+     * @returns {HTMLButtonElement}
+     */
+    createThreadReadButton(label, title) {
+      const btn = this.#cloneTemplate("template.manaba-ext-thread-read-button-tpl");
+      btn.textContent = label || this.config.ui.threadBulkReadButtonLabel ||
+        "未読スレッドをすべて既読";
+      btn.title = title || this.config.ui.threadBulkReadButtonTitle || "";
+      return btn;
+    }
+
+    /**
      * トースト通知を表示する
      * @param {string} message
      * @param {"info" | "warning" | "error"} [tone="info"]
