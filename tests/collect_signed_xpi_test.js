@@ -27,7 +27,7 @@ Deno.test("findPendingXpiReleases: .zipがあり.xpiが未添付のSemVerリリ�
     {
       tag_name: "v0.1.1",
       draft: false,
-      assets: [{ name: "manaba_extension_v0_1_1.zip" }],
+      assets: [{ name: "manaba-extension_v0_1_1.zip" }],
     },
     {
       tag_name: "v0.3.0",
@@ -103,7 +103,7 @@ Deno.test("collectSignedXpis: 承認待ちならアップロードせず正常�
   // 未回収リリースがない場合は AMO API を呼ばない
   let fetchCalled = 0;
   const noOp = await collectSignedXpis({
-    repo: "iotaish/manaba_extension",
+    repo: "iotaish/manaba-extension",
     addonId: "manaba-extension@chibatech.ac.jp",
     amoIssuer: "iss",
     amoSecret: "sec",
@@ -127,7 +127,7 @@ Deno.test("collectSignedXpis: 承認待ちならアップロードせず正常�
   // 承認済みの v0.2.0 を取得してアップロードし、unreviewed の v0.2.1 はスキップする
   const writtenFiles = new Map();
   const result = await collectSignedXpis({
-    repo: "iotaish/manaba_extension",
+    repo: "iotaish/manaba-extension",
     addonId: "manaba-extension@chibatech.ac.jp",
     amoIssuer: "iss",
     amoSecret: "sec",
