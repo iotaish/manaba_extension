@@ -12,6 +12,7 @@
       this.ui = null;
       this.renamer = null;
       this.previewManager = null;
+      this.noticeHider = null;
       this.keyDownloader = null;
     }
 
@@ -30,6 +31,13 @@
         : null;
       this.previewManager?.init(settings);
 
+      this.noticeHider = root.ManabaNoticeHider
+        ? new root.ManabaNoticeHider(this.config, { uiManager: this.ui })
+        : null;
+      if (this.noticeHider) {
+        await this.noticeHider.init(settings);
+      }
+
       this.keyDownloader = new root.ManabaKeyDownloader(this.config, this.ui, {
         previewManager: this.previewManager,
       });
@@ -43,6 +51,7 @@
           const updated = { ...this.config.defaults, ...changes[key].newValue };
           this.renamer?.updateSettings(updated);
           this.previewManager?.updateSettings(updated);
+          this.noticeHider?.updateSettings(updated);
           this.keyDownloader?.updateSettings(updated);
         }
       });
