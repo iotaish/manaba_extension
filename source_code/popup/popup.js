@@ -65,6 +65,7 @@
       const previewOpenMode = settings.previewOpenMode === "popup" ? "popup" : "tab";
       const pdfPreviewInput = form.elements.namedItem("pdfPreviewEnabled");
       const noticeHideInput = form.elements.namedItem("noticeHideEnabled");
+      const threadBulkReadInput = form.elements.namedItem("threadBulkReadEnabled");
       const endpointInput = form.elements.namedItem("converterEndpointUrl");
 
       if (renameInput) renameInput.checked = Boolean(settings.renameFeatureEnabled);
@@ -78,6 +79,9 @@
       }
       if (noticeHideInput) {
         noticeHideInput.checked = Boolean(settings.noticeHideEnabled ?? true);
+      }
+      if (threadBulkReadInput) {
+        threadBulkReadInput.checked = Boolean(settings.threadBulkReadEnabled ?? true);
       }
       const previewModeInputs = form.querySelectorAll?.('input[name="previewOpenMode"]') || [];
       for (const input of previewModeInputs) {
@@ -96,6 +100,7 @@
         previewOpenMode: checkedMode?.value === "popup" ? "popup" : "tab",
         pdfPreviewEnabled: Boolean(form.elements.namedItem("pdfPreviewEnabled")?.checked),
         noticeHideEnabled: Boolean(form.elements.namedItem("noticeHideEnabled")?.checked),
+        threadBulkReadEnabled: Boolean(form.elements.namedItem("threadBulkReadEnabled")?.checked),
       });
       this.showStatus(this.config.popup.savedStatus, "info");
     }

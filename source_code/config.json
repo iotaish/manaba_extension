@@ -7,6 +7,7 @@
     "previewOpenMode": "tab",
     "pdfPreviewEnabled": true,
     "noticeHideEnabled": true,
+    "threadBulkReadEnabled": true,
     "converterEndpointUrl": ""
   },
   "deadlineGuard": {
@@ -114,7 +115,17 @@
     "keyPreviewFailedLabel": "PDF変換不可",
     "keyPreviewFailedTitle": "事前変換に失敗しました（詳細: {reason} / クリックで再試行）",
     "pdfPreviewLabel": "PDF表示",
-    "pdfPreviewTitle": "{filename} をプレビュー表示（クリックで新しいタブまたはウィンドウを開きます）"
+    "pdfPreviewTitle": "{filename} をプレビュー表示（クリックで新しいタブまたはウィンドウを開きます）",
+    "threadBulkReadButtonLabel": "未読スレッドをすべて既読",
+    "threadBulkReadButtonShortLabel": "すべて既読",
+    "threadBulkReadButtonTitle": "このコースの未読スレッドを巡回して既読にします",
+    "threadBulkReadHomeTitle": "未読アイコンのある全コースのスレッドを巡回して既読にします",
+    "threadBulkReadLoadingLabel": "既読化中…",
+    "threadBulkReadConfirmCourse": "このコースの未読スレッド（{count} 件以上）をすべて既読にしますか？",
+    "threadBulkReadConfirmHome": "未読スレッドがある {courseCount} コースの未読スレッドをすべて既読にしますか？",
+    "threadBulkReadDoneNotice": "{count} 件のスレッドを既読にしました。",
+    "threadBulkReadNoneNotice": "未読スレッドはありませんでした。",
+    "threadBulkReadErrorNotice": "一部のスレッドを既読にできませんでした（{succeeded}/{total} 件完了）。"
   },
   "popup": {
     "title": "manaba Extension 設定",
