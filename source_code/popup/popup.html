@@ -49,22 +49,22 @@
             </span>
           </label>
 
-          <label class="toggle-row">
-            <span>
-              <strong>プレビューの開き方</strong>
-              <small>「新規タブ」はどの画面サイズでも新しいタブで開きます。「ポップアップ」は従来の固定サイズの別ウィンドウで開きます</small>
-            </span>
-            <span class="preview-mode-row">
-              <label class="radio-row">
+          <fieldset class="choice-row">
+            <legend class="choice-legend">プレビューの開き方</legend>
+            <small class="choice-description">
+              「新規タブ」はどの画面サイズでも新しいタブで開きます。「ポップアップ」は従来の固定サイズの別ウィンドウで開きます
+            </small>
+            <span class="segmented-control">
+              <label class="segmented-option">
                 <input type="radio" name="previewOpenMode" value="tab">
                 <span>新規タブ</span>
               </label>
-              <label class="radio-row">
+              <label class="segmented-option">
                 <input type="radio" name="previewOpenMode" value="popup">
                 <span>ポップアップ</span>
               </label>
             </span>
-          </label>
+          </fieldset>
 
           <label class="toggle-row">
             <input type="checkbox" name="pdfPreviewEnabled">
