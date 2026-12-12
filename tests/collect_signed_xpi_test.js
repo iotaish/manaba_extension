@@ -15,6 +15,11 @@ Deno.test("findPendingXpiReleases: .zipがあり.xpiが未添付のSemVerリリ�
       assets: [{ name: "v0_2_0.zip" }],
     },
     {
+      tag_name: "v1.1.0.1",
+      draft: false,
+      assets: [{ name: "v1_1_0_1.zip" }],
+    },
+    {
       tag_name: "v0.1.7",
       draft: false,
       assets: [{ name: "v0_1_7.zip" }, { name: "v0_1_7.xpi" }],
@@ -33,6 +38,7 @@ Deno.test("findPendingXpiReleases: .zipがあり.xpiが未添付のSemVerリリ�
 
   assert.deepEqual(findPendingXpiReleases(releases), [
     { tagName: "v0.2.0", version: "0.2.0", xpiName: "v0_2_0.xpi" },
+    { tagName: "v1.1.0.1", version: "1.1.0.1", xpiName: "v1_1_0_1.xpi" },
   ]);
 });
 
