@@ -58,7 +58,7 @@ export function findPendingXpiReleases(releases) {
   for (const release of releases || []) {
     if (release?.draft) continue;
     const tagName = String(release?.tag_name || "");
-    const match = tagName.match(/^v(\d+\.\d+\.\d+)$/);
+    const match = tagName.match(/^v(\d+\.\d+\.\d+(?:\.\d+)?)$/);
     if (!match) continue;
 
     const version = match[1];
