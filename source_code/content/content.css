@@ -313,3 +313,15 @@
   opacity: 0;
   transition: opacity 0.2s ease;
 }
+
+[data-manaba-ext-ignored-assignment="true"] {
+  display: none !important;
+}
+
+img[data-manaba-ext-ignored-assignment="true"] {
+  display: none !important;
+}
+
+span.my-unreadcount[data-manaba-ext-ignored-assignment="true"] {
+  display: none !important;
+}

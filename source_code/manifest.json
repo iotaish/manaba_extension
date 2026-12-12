@@ -60,6 +60,7 @@
         "content/rename_tx.js",
         "content/file_renamer.js",
         "content/preview_manager.js",
+        "content/notice_hider.js",
         "content/key_downloader.js",
         "content.js"
       ]

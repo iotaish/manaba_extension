@@ -5,6 +5,7 @@
     "keepOriginalKeyOnFail": true,
     "multiPreviewEnabled": true,
     "pdfPreviewEnabled": true,
+    "noticeHideEnabled": true,
     "converterEndpointUrl": ""
   },
   "deadlineGuard": {
@@ -14,7 +15,8 @@
   "pendingRenameTtlMs": 120000,
   "storageKeys": {
     "settings": "manabaExtSettings",
-    "pendingRename": "manabaExtPendingRename"
+    "pendingRename": "manabaExtPendingRename",
+    "hiddenNotices": "manabaExtHiddenNotices"
   },
   "manaba": {
     "hostPattern": "\\.manaba\\.jp$",

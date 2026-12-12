@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import "../source_code/content/notice_hider.js";
+
+const { ManabaNoticeHider, buildAssignmentKey, parseMaskedAssignmentIds } = globalThis.ManabaExt;
+
+async function loadConfig() {
+  const configText = await Deno.readTextFile(
+    new URL("../source_code/config.json", import.meta.url),
+  );
+  return JSON.parse(configText);
+}
+
+function makeEl(
+  {
+    tagName = "DIV",
+    textContent = "",
+    dataset = {},
+    querySelector = null,
+    querySelectorAll = null,
+    closest = null,
+  } = {},
+) {
+  return {
+    tagName,
+    textContent,
+    dataset,
+    querySelector: querySelector || (() => null),
+    querySelectorAll: querySelectorAll || (() => []),
+    closest: closest || (() => null),
+    parentElement: null,
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+      child.parentElement = this;
+      return child;
+    },
+    insertAdjacentElement() {},
+    remove() {
+      this.removed = true;
+    },
+  };
+}
+
+function makeAnchor(href, textContent) {
+  return {
+    tagName: "A",
+    textContent,
+    dataset: {},
+    href: href.startsWith("http") ? href : `https://cit.manaba.jp/ct/${href}`,
+    getAttribute: (name) => (name === "href" ? href : null),
+  };
+}
+
+function makeAssignmentRow(
+  { typeLabel, typeHref, titleHref, title, courseHref, courseName, deadline },
+) {
+  const typeAnchor = makeAnchor(typeHref, typeLabel);
+  const titleAnchor = makeAnchor(titleHref, title);
+  const courseAnchor = makeAnchor(courseHref, courseName);
+
+  const titleBox = makeEl({ tagName: "DIV", textContent: title });
+  titleBox.querySelector = (sel) => (sel.includes("a[href]") ? titleAnchor : null);
+
+  const courseBox = makeEl({ tagName: "DIV", textContent: courseName });
+  courseBox.querySelector = (sel) => (sel.includes("a[href]") ? courseAnchor : null);
+
+  const titleCell = makeEl({ tagName: "TD" });
+  const row = makeEl({ tagName: "TR" });
+  row.querySelector = (sel) => {
+    if (sel.includes("myassignments-title")) return titleBox;
+    if (sel.includes("mycourse-title")) return courseBox;
+    return null;
+  };
+  const deadlineCell = makeEl({ tagName: "TD", textContent: deadline });
+  row.querySelectorAll = (sel) => {
+    if (sel === "a[href]") return [typeAnchor, titleAnchor, courseAnchor];
+    if (sel === "td, th") {
+      return [makeEl({ tagName: "TD", textContent: typeLabel }), titleCell, deadlineCell];
+    }
+    return [];
+  };
+  row.insertCell = () => {
+    const cell = makeEl({ tagName: "TD" });
+    row.children.push(cell);
+    return cell;
+  };
+  titleBox.closest = (sel) => (sel === "tr" ? row : null);
+  titleBox.parentElement = titleCell;
+  return { row, titleBox, titleCell, titleAnchor };
+}
+
+const LISTEDIT_HTML = `
+  <table class="stdlist"><tbody>
+    <tr class="row0">
+      <td class="center"><a href="course_1674060_survey">アンケート</a></td>
+      <td><div class="myassignments-title"><a href="course_1674060_survey_1872371">オンライン参加申請</a></div></td>
+      <td><div class="mycourse-title"><a href="course_1674060">データ通信情工</a></div></td>
+      <td class="center td-period">2026-09-28 18:46</td>
+      <td class="center"><input type="checkbox" name="maskoid" value="1872371" checked=""></td>
+    </tr>
+    <tr class="row1">
+      <td class="center"><a href="course_1857339_report">レポート</a></td>
+      <td><div class="myassignments-title"><a href="course_1857339_report_1952927">1211仕様書</a></div></td>
+      <td><div class="mycourse-title"><a href="course_1857339">プログラミング言語補習</a></div></td>
+      <td class="center td-period">2026-12-15 23:55</td>
+      <td class="center"><input type="checkbox" name="maskoid" value="1952927"></td>
+    </tr>
+  </tbody></table>`;
+
+Deno.test("buildAssignmentKey: 課題 ID からキーを生成する", () => {
+  assert.equal(buildAssignmentKey("1872371"), "assignment:1872371");
+});
+
+Deno.test("parseMaskedAssignmentIds: listedit HTML から checked の maskoid だけを抽出する", () => {
+  assert.deepEqual(parseMaskedAssignmentIds(LISTEDIT_HTML), ["1872371"]);
+  assert.deepEqual(ManabaNoticeHider.parseMaskedAssignmentIds(LISTEDIT_HTML), ["1872371"]);
+});
+
+Deno.test("ManabaNoticeHider.extractAssignmentFromRow: 未提出一覧の行から課題 ID・コース・締切を抽出する", () => {
+  const { row } = makeAssignmentRow({
+    typeLabel: "アンケート",
+    typeHref: "course_1674060_survey",
+    titleHref: "course_1674060_survey_1872371",
+    title: "オンライン参加申請（交通機関が運休してる人のみ）",
+    courseHref: "course_1674060",
+    courseName: "データ通信情工　※情報3年_インターネット",
+    deadline: "2026-09-28 18:46",
+  });
+
+  const assignment = ManabaNoticeHider.extractAssignmentFromRow(row);
+  assert.ok(assignment);
+  assert.equal(assignment.assignmentId, "1872371");
+  assert.equal(assignment.courseId, "1674060");
+  assert.equal(assignment.typeLabel, "アンケート");
+  assert.equal(assignment.deadline, "2026-09-28 18:46");
+});
+
+Deno.test("ManabaNoticeHider.extractHomeCourse: ホーム画面の未提出アイコンからコースを抽出する", () => {
+  const courseLink = makeAnchor("course_1674060", "データ通信情工　※情報3年_インターネット");
+  const cell = makeEl({ tagName: "TD" });
+  cell.querySelectorAll = (sel) => (sel === "a[href]" ? [courseLink] : []);
+  const img = makeEl({ tagName: "IMG" });
+  img.parentElement = cell;
+  img.closest = (sel) => (sel === "td" ? cell : null);
+
+  const course = ManabaNoticeHider.extractHomeCourse(img);
+  assert.ok(course);
+  assert.equal(course.courseId, "1674060");
+});
+
+Deno.test("ManabaNoticeHider: 標準設定で非表示にしたコースはホームの赤マークとバッジから消える", async () => {
+  const config = await loadConfig();
+
+  const courseLink = makeAnchor("course_1674060", "データ通信情工　※情報3年_インターネット");
+  const cell = makeEl({ tagName: "TD" });
+  cell.querySelectorAll = (sel) => (sel === "a[href]" ? [courseLink] : []);
+
+  const deadlineImg = makeEl({ tagName: "IMG" });
+  deadlineImg.src = "https://cit.manaba.jp/icon-coursedeadline-on.png";
+  deadlineImg.getAttribute = (name) => name === "src" ? "/icon-coursedeadline-on.png" : null;
+  deadlineImg.parentElement = cell;
+  deadlineImg.closest = (sel) => (sel === "td" ? cell : null);
+  deadlineImg.dataset = {};
+
+  const badge = makeEl({ tagName: "SPAN", textContent: "1" });
+  badge.dataset = {};
+  badge.closest = (sel) => (sel === "li" ? badgeHost : null);
+  const badgeHost = makeEl({ tagName: "LI" });
+  badgeHost.querySelectorAll = (sel) =>
+    sel.includes("a[href]") ? [makeAnchor("course_1674060_survey", "アンケート")] : [];
+
+  const mockDoc = {
+    body: null,
+    querySelectorAll: (sel) => {
+      if (sel === "img") return [deadlineImg];
+      if (sel === "span.my-unreadcount") return [badge];
+      return [];
+    },
+    querySelector: () => null,
+  };
+
+  const hider = new ManabaNoticeHider(config, {
+    documentRef: mockDoc,
+    locationRef: {
+      href: "https://cit.manaba.jp/ct/course_1674060",
+    },
+    fetchImpl: () =>
+      Promise.resolve({
+        ok: true,
+        text: () => Promise.resolve(LISTEDIT_HTML),
+      }),
+    storageGet: (key) => Promise.resolve({ [key]: [] }),
+    storageSet: () => Promise.resolve(),
+  });
+
+  await hider.init({ noticeHideEnabled: true });
+
+  // データ通信は未提出 1 件がすべて非表示にチェック済みのため赤マークが消える
+  assert.equal(deadlineImg.dataset.manabaExtIgnoredAssignment, "true");
+  // バッジは 1 - 1 = 0 で非表示になる
+  assert.equal(badge.dataset.manabaExtIgnoredAssignment, "true");
+  assert.equal(badge.dataset.manabaExtOriginalCount, "1");
+
+  // OFF にすると元に戻る
+  hider.updateSettings({ noticeHideEnabled: false });
+  assert.equal(deadlineImg.dataset.manabaExtIgnoredAssignment, "false");
+  assert.equal(badge.textContent, "1");
+  assert.equal(badge.dataset.manabaExtIgnoredAssignment, "false");
+});
+
+Deno.test("ManabaNoticeHider.parseAssignmentsFromHtml: listedit HTML から課題一覧を抽出する", () => {
+  const results = ManabaNoticeHider.parseAssignmentsFromHtml(LISTEDIT_HTML, "");
+  assert.equal(results.length, 2);
+  assert.deepEqual(
+    results.map((r) => r.assignmentId).sort(),
+    ["1872371", "1952927"],
+  );
+  const onlyCourse = ManabaNoticeHider.parseAssignmentsFromHtml(LISTEDIT_HTML, "1674060");
+  assert.equal(onlyCourse.length, 1);
+  assert.equal(onlyCourse[0].assignmentId, "1872371");
+});
