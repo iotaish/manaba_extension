@@ -306,3 +306,46 @@ Deno.test("ManabaNoticeHider: document_start 時に DOMContentLoaded 後に通�
   disabledListeners.get("DOMContentLoaded")?.();
   assert.equal(disabledImg.dataset.manabaExtIgnoredAssignment, "false");
 });
+
+Deno.test("ManabaNoticeHider: page_* 配下でもコースメニューの非表示済み通知バッジを隠す", async () => {
+  const config = await loadConfig();
+
+  for (
+    const href of [
+      "https://cit.manaba.jp/ct/page_1862749c1674060",
+      "https://cit.manaba.jp/ct/page_1862749c1674060_3759211504",
+    ]
+  ) {
+    const surveyAnchor = makeAnchor("course_1674060_survey", "");
+    const menuBox = makeEl({ tagName: "DIV" });
+    menuBox.querySelectorAll = (sel) => (sel.includes("a[href]") ? [surveyAnchor] : []);
+
+    const surveyBadge = makeEl({ tagName: "SPAN", textContent: "1" });
+    surveyBadge.dataset = {};
+    surveyBadge.parentElement = menuBox;
+
+    const mockDoc = {
+      body: null,
+      querySelectorAll: (sel) => (sel === "span.my-unreadcount" ? [surveyBadge] : []),
+      querySelector: () => null,
+    };
+
+    const hider = new ManabaNoticeHider(config, {
+      documentRef: mockDoc,
+      locationRef: { href },
+      fetchImpl: () =>
+        Promise.resolve({
+          ok: true,
+          text: () => Promise.resolve(LISTEDIT_HTML),
+        }),
+      storageGet: (key) => Promise.resolve({ [key]: [] }),
+      storageSet: () => Promise.resolve(),
+    });
+
+    await hider.init({ noticeHideEnabled: true });
+
+    assert.equal(surveyBadge.dataset.manabaExtIgnoredAssignment, "true");
+    assert.equal(surveyBadge.textContent, "0");
+    assert.equal(surveyBadge.dataset.manabaExtOriginalCount, "1");
+  }
+});
