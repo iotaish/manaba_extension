@@ -215,11 +215,8 @@
         return this.previewManager.openPreviewWindow(url);
       }
       if (typeof this.openWindow === "function") {
-        return this.openWindow(
-          url,
-          `manaba_ext_key_preview_${Date.now()}`,
-          "toolbar=no,location=no,directories=no,status=no,menubar=no,scrollbars=yes,resizable=yes,width=1042,height=800",
-        );
+        // PreviewManager が無い場合のフォールバックも新規タブで開く
+        return this.openWindow(url, `manaba_ext_key_preview_${Date.now()}`);
       }
       return null;
     }

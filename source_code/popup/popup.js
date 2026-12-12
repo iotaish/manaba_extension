@@ -31,7 +31,7 @@
       this.#applySettingsToForm(form, settings);
 
       form.addEventListener("change", (event) => {
-        if (event.target?.type === "checkbox") {
+        if (event.target?.type === "checkbox" || event.target?.name === "previewOpenMode") {
           this.#saveToggles(form).catch((err) => {
             this.showStatus(err instanceof Error ? err.message : String(err), "error");
           });
@@ -62,6 +62,7 @@
       const keyPdfInput = form.elements.namedItem("alwaysConvertKeyToPdf");
       const fallbackInput = form.elements.namedItem("keepOriginalKeyOnFail");
       const multiPreviewInput = form.elements.namedItem("multiPreviewEnabled");
+      const previewOpenMode = settings.previewOpenMode === "popup" ? "popup" : "tab";
       const pdfPreviewInput = form.elements.namedItem("pdfPreviewEnabled");
       const noticeHideInput = form.elements.namedItem("noticeHideEnabled");
       const endpointInput = form.elements.namedItem("converterEndpointUrl");
@@ -78,15 +79,21 @@
       if (noticeHideInput) {
         noticeHideInput.checked = Boolean(settings.noticeHideEnabled ?? true);
       }
+      const previewModeInputs = form.querySelectorAll?.('input[name="previewOpenMode"]') || [];
+      for (const input of previewModeInputs) {
+        input.checked = input.value === previewOpenMode;
+      }
       if (endpointInput) endpointInput.value = String(settings.converterEndpointUrl || "");
     }
 
     async #saveToggles(form) {
+      const checkedMode = form.querySelector?.('input[name="previewOpenMode"]:checked');
       await root.ConfigLoader.saveSettings(this.config, {
         renameFeatureEnabled: Boolean(form.elements.namedItem("renameFeatureEnabled")?.checked),
         alwaysConvertKeyToPdf: Boolean(form.elements.namedItem("alwaysConvertKeyToPdf")?.checked),
         keepOriginalKeyOnFail: Boolean(form.elements.namedItem("keepOriginalKeyOnFail")?.checked),
         multiPreviewEnabled: Boolean(form.elements.namedItem("multiPreviewEnabled")?.checked),
+        previewOpenMode: checkedMode?.value === "popup" ? "popup" : "tab",
         pdfPreviewEnabled: Boolean(form.elements.namedItem("pdfPreviewEnabled")?.checked),
         noticeHideEnabled: Boolean(form.elements.namedItem("noticeHideEnabled")?.checked),
       });
