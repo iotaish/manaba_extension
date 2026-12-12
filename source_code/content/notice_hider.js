@@ -32,8 +32,11 @@
   }
 
   function parseCourseId(segment) {
-    const match = String(segment || "").match(/^course_(\d+)(?:_|$)/);
-    return match ? match[1] : "";
+    const text = String(segment || "");
+    const courseMatch = text.match(/^course_(\d+)(?:_|$)/);
+    if (courseMatch) return courseMatch[1];
+    const pageMatch = text.match(/^page_\d+c(\d+)(?:_|$)/);
+    return pageMatch ? pageMatch[1] : "";
   }
 
   /**
@@ -617,8 +620,7 @@
     }
 
     #applyToCourseBadges() {
-      const courseId = this.#currentCourseId();
-      if (!courseId) return;
+      const currentCourseId = this.#currentCourseId();
 
       const badges = this.doc.querySelectorAll?.("span.my-unreadcount") || [];
       for (const badge of badges) {
@@ -633,6 +635,9 @@
           .map((a) => pathnameSegment(a.getAttribute?.("href") || a.href || ""))
           .find((seg) => ASSIGNMENT_TYPE_LINK_RE.test(seg));
         if (!typeSegment) continue;
+
+        const courseId = parseCourseId(typeSegment) || currentCourseId;
+        if (!courseId) continue;
 
         this.#adjustCountBadge(badge, this.#maskedCountForCourse(courseId, typeSegment));
       }
