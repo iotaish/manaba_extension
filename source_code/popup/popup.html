@@ -45,7 +45,24 @@
             <input type="checkbox" name="multiPreviewEnabled">
             <span>
               <strong>manaba プレビューの複数同時表示</strong>
-              <small>「表示」ボタンを毎回別ウィンドウで開き、複数資料や事前変換済み .key を並べて見られるようにします</small>
+              <small>「表示」ボタンを毎回新しいタブ／ウィンドウで開き、複数資料や事前変換済み .key を並べて見られるようにします（OFF の場合は同じタブ／ウィンドウを再利用します）</small>
+            </span>
+          </label>
+
+          <label class="toggle-row">
+            <span>
+              <strong>プレビューの開き方</strong>
+              <small>「新規タブ」はどの画面サイズでも新しいタブで開きます。「ポップアップ」は従来の固定サイズの別ウィンドウで開きます</small>
+            </span>
+            <span class="preview-mode-row">
+              <label class="radio-row">
+                <input type="radio" name="previewOpenMode" value="tab">
+                <span>新規タブ</span>
+              </label>
+              <label class="radio-row">
+                <input type="radio" name="previewOpenMode" value="popup">
+                <span>ポップアップ</span>
+              </label>
             </span>
           </label>
 

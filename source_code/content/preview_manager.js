@@ -27,6 +27,7 @@
       this.openWindow = options.openWindow || globalThis.open?.bind(globalThis);
       this.windowFeatures = options.windowFeatures || DEFAULT_WINDOW_FEATURES;
       this.enabled = true;
+      this.previewOpenMode = "tab";
       this.pdfPreviewEnabled = true;
       this.windowSeq = 0;
       this.observer = null;
@@ -36,6 +37,9 @@
 
     init(settings = {}) {
       this.enabled = Boolean(settings.multiPreviewEnabled ?? true);
+      this.previewOpenMode = ManabaPreviewManager.normalizePreviewOpenMode(
+        settings.previewOpenMode,
+      );
       this.pdfPreviewEnabled = Boolean(settings.pdfPreviewEnabled ?? true);
       this.doc?.addEventListener?.("click", this.boundClickHandler, true);
       if (this.pdfPreviewEnabled) {
@@ -47,6 +51,9 @@
     updateSettings(settings = {}) {
       const prevPdfEnabled = this.pdfPreviewEnabled;
       this.enabled = Boolean(settings.multiPreviewEnabled ?? true);
+      this.previewOpenMode = ManabaPreviewManager.normalizePreviewOpenMode(
+        settings.previewOpenMode,
+      );
       this.pdfPreviewEnabled = Boolean(settings.pdfPreviewEnabled ?? true);
       if (!this.pdfPreviewEnabled) {
         this.#stopObserver();
@@ -165,7 +172,7 @@
     #createPdfPreviewButton(filename) {
       const label = this.config?.ui?.pdfPreviewLabel || "PDF表示";
       const titleTpl = this.config?.ui?.pdfPreviewTitle ||
-        "{filename} をプレビュー表示（クリックで別ウィンドウを開きます）";
+        "{filename} をプレビュー表示（クリックで新しいタブまたはウィンドウを開きます）";
       const title = titleTpl.replaceAll("{filename}", filename);
 
       const btn = typeof this.ui?.createPreviewButton === "function"
@@ -310,7 +317,19 @@
     }
 
     /**
-     * プレビュー URL を固有ウィンドウ名（同時複数表示対応）で開く
+     * previewOpenMode の値が "tab" | "popup" 以外の場合は "tab" に正規化する
+     * @param {string | null | undefined} value
+     * @returns {"tab" | "popup"}
+     */
+    static normalizePreviewOpenMode(value) {
+      return value === "popup" ? "popup" : "tab";
+    }
+
+    /**
+     * プレビュー URL を開く
+     * - "tab" モード: _blank のみで新規タブを開く（複数同時表示 ON のときは固有ウィンドウ名で毎回新しいタブ、
+     *   OFF のときは固有名で同一タブを再利用）
+     * - "popup" モード: 従来どおり width/height 指定のポップアップウィンドウで開く
      * @param {string} url
      * @returns {Window | null}
      */
@@ -319,6 +338,9 @@
       const targetName = this.enabled
         ? `manaba_ext_preview_${++this.windowSeq}`
         : "manaba_ext_preview_single";
+      if (this.previewOpenMode === "tab") {
+        return this.openWindow(url, targetName);
+      }
       return this.openWindow(url, targetName, this.windowFeatures);
     }
 
@@ -372,7 +394,8 @@
     }
 
     #onDocumentClick(event) {
-      if (!this.enabled) return;
+      // 複数同時表示が OFF でも "tab" モードでは manaba 標準のポップアップを開き直すため横取りする
+      if (!this.enabled && this.previewOpenMode !== "tab") return;
       if (event.defaultPrevented || event.button !== 0) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 
