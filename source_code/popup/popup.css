@@ -171,3 +171,20 @@ body {
 .status-banner[data-tone="error"] {
   color: var(--danger);
 }
+
+.preview-mode-row {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.radio-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.radio-row > input[type="radio"] {
+  accent-color: var(--accent);
+}
