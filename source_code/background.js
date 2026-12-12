@@ -124,7 +124,7 @@
         case "FETCH_MANABA_HTML": {
           const url = String(message.url || "");
           if (!url) return { ok: false, reason: "missing_url" };
-          const response = await fetch(url, { credentials: "include" });
+          const response = await fetch(url, { credentials: "include", cache: "no-store" });
           if (!response.ok) {
             return { ok: false, reason: `bg_http_${response.status}` };
           }
