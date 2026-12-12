@@ -321,3 +321,48 @@ Deno.test("ManabaPreviewManager.injectPdfPreviewButtons: コースニュース P
   assert.equal(removedCount, 1);
   assert.equal(newsTextAnchor.dataset.manabaExtPdfPreviewBound, undefined);
 });
+
+Deno.test("ManabaPreviewManager.openPreviewWindow: previewOpenMode が tab のとき windowFeatures なしで新規タブとして開く", async () => {
+  const configText = await Deno.readTextFile(
+    new URL("../source_code/config.json", import.meta.url),
+  );
+  const config = JSON.parse(configText);
+
+  const opened = [];
+  const manager = new ManabaPreviewManager(config, {
+    documentRef: { addEventListener: () => {}, removeEventListener: () => {} },
+    locationRef: { href: "https://cit.manaba.jp/ct/course_1673781_report_1923748" },
+    openWindow: (url, name, features) => {
+      opened.push({ url, name, features });
+      return {};
+    },
+  });
+
+  // デフォルト（未指定）は tab モードで、width/height を渡さない
+  manager.init({ multiPreviewEnabled: true });
+  assert.equal(manager.previewOpenMode, "tab");
+  manager.openPreviewWindow("https://cit.manaba.jp/ct/course_1_report_2_3?view=browserpreview");
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].features, undefined);
+  assert.equal(opened[0].name, "manaba_ext_preview_1");
+
+  // popup モードでは従来どおり windowFeatures を渡す
+  manager.updateSettings({ multiPreviewEnabled: true, previewOpenMode: "popup" });
+  assert.equal(manager.previewOpenMode, "popup");
+  manager.openPreviewWindow("https://cit.manaba.jp/ct/course_1_report_2_4?view=browserpreview");
+  assert.equal(opened.length, 2);
+  assert.match(String(opened[1].features), /width=1042/);
+  assert.match(String(opened[1].features), /height=800/);
+
+  // 不正な値は tab に正規化される
+  manager.updateSettings({ multiPreviewEnabled: true, previewOpenMode: "invalid" });
+  assert.equal(manager.previewOpenMode, "tab");
+  manager.openPreviewWindow("https://cit.manaba.jp/ct/course_1_report_2_5?view=browserpreview");
+  assert.equal(opened[2].features, undefined);
+
+  // 複数同時表示 OFF + tab モードでは固有名で同一タブを再利用し、features は渡さない
+  manager.updateSettings({ multiPreviewEnabled: false, previewOpenMode: "tab" });
+  manager.openPreviewWindow("https://cit.manaba.jp/ct/course_1_report_2_6?view=browserpreview");
+  assert.equal(opened[3].name, "manaba_ext_preview_single");
+  assert.equal(opened[3].features, undefined);
+});
