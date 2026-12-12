@@ -34,8 +34,8 @@
 `vendor/key2pdf/` は Git サブモジュールとして管理されています。クローン時または取得後に必ず初期化してください。
 
 ```sh
-git clone git@github.com:iotaish/manaba_extension.git
-cd manaba_extension
+git clone git@github.com:iotaish/manaba-extension.git
+cd manaba-extension
 git submodule update --init --recursive
 ```
 
@@ -47,7 +47,7 @@ git submodule update --init --recursive
 
 1. **Firefox**:
    - `about:debugging#/runtime/this-firefox` を開きます。
-   - 「一時的なアドオンを読み込む」から [source_code/manifest.json](../source_code/manifest.json) を選択します（AMO 審査提出用アーカイブが必要な場合は `deno task package` により `dist/manaba_extension_firefox_v*.zip` / `dist/manaba_extension_source_v*.zip` も生成されます）。
+   - 「一時的なアドオンを読み込む」から [source_code/manifest.json](../source_code/manifest.json) を選択します（AMO 審査提出用アーカイブが必要な場合は `deno task package` により `dist/manaba-extension_firefox_v*.zip` / `dist/manaba-extension_source_v*.zip` も生成されます）。
 
 ## 開発・検証コマンド
 

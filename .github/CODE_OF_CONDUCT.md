@@ -25,4 +25,4 @@
 ## 5. 違反時の対応
 
 - 上記に違反する Issue・PR・コメントは、メンテナーの判断により事前通知なくクローズ・削除、または該当アカウントのブロックを行います。
-- 悪質な行為やセキュリティ上の問題を見つけた場合は、公開 Issue には書かず [Security Advisories](https://github.com/iotaish/manaba_extension/security/advisories/new) から非公開で報告してください。
+- 悪質な行為やセキュリティ上の問題を見つけた場合は、公開 Issue には書かず [Security Advisories](https://github.com/iotaish/manaba-extension/security/advisories/new) から非公開で報告してください。

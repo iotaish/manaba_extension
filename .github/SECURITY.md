@@ -16,7 +16,7 @@
 脆弱性を発見した場合は、以下のいずれかの非公開手段で報告してください。
 
 - **GitHub Private Vulnerability Reporting（推奨）**:
-   [Security Advisories](https://github.com/iotaish/manaba_extension/security/advisories/new) から非公開レポートを作成してください。
+   [Security Advisories](https://github.com/iotaish/manaba-extension/security/advisories/new) から非公開レポートを作成してください。
 
 報告には、可能な限り以下の情報を含めてください。
 
